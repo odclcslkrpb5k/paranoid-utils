@@ -61,7 +61,10 @@ pub(crate) const WARNINGS: [(&str, &str); 13] = [
         "incomplete",
         "only what could be read of a damaged file, or within the limits, was converted",
     ),
-    ("font_substituted", "a font that the drawing names is not installed, and another was used"),
+    (
+        "font_substituted",
+        "a font or a style of it that the drawing asks for is not installed, and another was used",
+    ),
     ("left_out", "something in the file is not supported, and was left out"),
 ];
 

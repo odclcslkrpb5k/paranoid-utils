@@ -816,11 +816,13 @@ fn text_is_drawn_with_the_fonts_that_are_installed() {
     let folder = Folder::new()
         .with("own.svg", &letter("Para Test", "A"))
         .with("other.svg", &letter("Nothing Of This Name", "A"))
+        .with("plain.svg", br#"<svg xmlns="http://www.w3.org/2000/svg" width="6" height="4"><text y="3">A</text></svg>"#)
         .with("lacking.svg", &letter("Para Test", "\u{4e00}"));
     let jobs = r#"{"defaults":{"force":true},"jobs":[{"input":"own.svg","output":"a.ppm"},
-        {"input":"other.svg","output":"b.ppm"},{"input":"lacking.svg","output":"c.ppm"}]}"#;
+        {"input":"other.svg","output":"b.ppm"},{"input":"lacking.svg","output":"c.ppm"},
+        {"input":"plain.svg","output":"d.png","strict":true}]}"#;
     let (answer, _) = ask_with_fonts(&folder, jobs, "fixtures/fonts");
-    assert_eq!(codes(&answer), ["ok", "ok font_substituted", "ok left_out"]);
+    assert_eq!(codes(&answer), ["ok", "ok font_substituted", "ok left_out", "ok"]);
     // The font's A is a whole square: two white rows of six pixels would be above it, were it not one.
     let (white, black) = ([255; 3], [0; 3]);
     let line = [white, black, black, white, white, white].concat();
@@ -828,7 +830,31 @@ fn text_is_drawn_with_the_fonts_that_are_installed() {
     assert_eq!(folder.read("a.ppm"), wanted);
     assert_eq!(folder.read("b.ppm"), wanted);
     let (answer, _) = ask_with_fonts(&folder, jobs, "nonexistent");
-    assert_eq!(codes(&answer), ["ok left_out"; 3]);
+    assert_eq!(codes(&answer), ["ok left_out", "ok left_out", "ok left_out", "loss"]);
+}
+
+/// The child may not even close what it asks on, so whatever goes wrong there must leave it as it is.
+#[test]
+fn a_font_too_large_for_the_memory_is_done_without() {
+    let folder = Folder::new().with("a.svg", &letter("Para Test", "A"));
+    let fonts = folder.0.join("data/fonts");
+    fs::create_dir_all(&fonts).unwrap();
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fonts/para-test.ttf");
+    fs::copy(own, fonts.join("a.ttf")).unwrap();
+    // Zeros behind the font, which take no room on the disk: 250 MB, where the process may have 200.
+    let file = fs::OpenOptions::new().write(true).open(fonts.join("a.ttf")).unwrap();
+    file.set_len(250_000_000).unwrap();
+    let program = env!("CARGO_BIN_EXE_para-convert");
+    let output = Command::new("sh")
+        .args(["-c", "ulimit -v 200000 && exec \"$0\" --json a.svg -o a.png", program])
+        .current_dir(&folder.0)
+        .env("XDG_DATA_DIRS", folder.0.join("data"))
+        .env("XDG_DATA_HOME", "/nonexistent")
+        .env("HOME", "/nonexistent")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(codes(&answer(&output).0), ["ok left_out"]);
 }
 
 #[test]

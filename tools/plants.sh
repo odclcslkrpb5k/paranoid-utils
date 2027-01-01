@@ -54,14 +54,14 @@ plant_no_filter() { sed -i 's/    steps.push(answer(KILL));/    steps.push(answe
 plant_no_memory_limit() { sed -i 's/RLIMIT_AS, limits.memory/RLIMIT_AS, limits.memory.saturating_mul(1024)/' "$confine"; }
 plant_no_time_limit() { sed -i 's/RLIMIT_CPU, limits.seconds/RLIMIT_CPU, limits.seconds.saturating_mul(1024)/' "$confine"; }
 plant_no_output_limit() { sed -i 's/RLIMIT_FSIZE, limits.output/RLIMIT_FSIZE, limits.output.saturating_mul(1024)/' "$confine"; }
-plant_reading_anything() { sed -i 's/unless(talk, 1), answer(ALLOW), answer(KILL)\]/unless(talk, 0), answer(ALLOW), answer(KILL)]/' "$filter"; }
+plant_reading_anything() { sed -i 's/^    steps.extend(\[unless(call::WRITE, 7)/    if let Some(last) = steps.last_mut() {\n        *last = answer(ALLOW);\n    }\n&/' "$filter"; }
 
 child=crates/convert/src/child.rs
 parent=crates/convert/src/parent.rs
 program=crates/convert/src/lib.rs
 
 plant_child_not_confined() { sed -i 's/^    filter::turn_on(talk)$/    if limits.seconds == 0 { filter::turn_on(talk) } else { Ok(()) }/' "$confine"; }
-plant_parent_panics() { sed -i 's/^    let at_once = request.at_once;/    assert!(std::hint::black_box(request.jobs.is_empty()), "planted");\n&/; s/^        let fault = Fault::new(Code::ConverterCrashed, "para-convert has/        assert!(std::hint::black_box(false), "planted");\n&/' "$program"; }
+plant_parent_panics() { sed -i 's/^    let at_once = request.at_once;/    if std::hint::black_box(true) {\n        std::panic::resume_unwind(Box::new(()));\n    }\n&/; s/^        let fault = Fault::new(Code::ConverterCrashed, "para-convert has/        if std::hint::black_box(true) {\n            std::panic::resume_unwind(Box::new(()));\n        }\n&/' "$program"; }
 plant_option_ignored() { sed -i 's/Key::Strict => self.strict.map(Value::from)/Key::Strict => self.strict.map(|own| Value::from(!own))/' crates/convert/src/options.rs; }
 plant_report_trusted() { sed -i 's/find(|(own, _)| own == code)/find(|(own, _)| own != code)/' "$child"; }
 # Both guards: the look before the work, and the link that fails if the name is taken by its end.
@@ -109,6 +109,10 @@ plant_tiff_exif_lost() { sed -i 's/^            exif,$/            exif: exif.fi
 plant_damaged_exif_not_told() { sed -i 's/tells_notes: exif.is_some() || !has_exif,/tells_notes: exif.is_some() || has_exif,/' crates/convert/src/decode.rs; }
 plant_talk_not_allowed() { sed -i 's/unless(0, 1), answer(ALLOW), unless(talk, 1)/unless(0, 1), answer(ALLOW), unless(0, 1)/' "$filter"; }
 plant_other_font_not_told() { sed -i 's/Ok(Picture { missing, is_font_other: fonts.is_other(),/Ok(Picture { missing, is_font_other: !fonts.is_other(),/' crates/convert/src/decode.rs; }
-plant_font_index_lost() { sed -i 's/^        at = at.saturating_add(\*length);/        at = at.saturating_add(*length).saturating_add(1);/' crates/convert/src/fonts.rs; }
-plant_packed_damage_not_told() { sed -i 's/end.is_some_and(|end| end.starts_with(&sum))/end.is_some_and(|end| end.starts_with(\&sum[..1]))/' crates/convert/src/gzip.rs; }
+plant_font_index_lost() { sed -i 's/^        at = at.saturating_add(length);/        at = at.saturating_add(length).saturating_add(1);/' crates/convert/src/fonts.rs; }
+plant_packed_damage_not_told() { sed -i 's/end.starts_with(&sum) && end.ends_with(&length)/end.starts_with(\&sum)/' crates/convert/src/gzip.rs; }
+plant_no_family_is_one() { sed -i 's/Wanted::Name("")))/Wanted::Name("?")))/' crates/convert/src/talk.rs; }
+plant_font_not_skipped() { sed -i 's/^                skip(talk, length)?;/                skip(talk, length.min(1))?;/' crates/convert/src/talk.rs; }
+plant_folders_seen_forgotten() { sed -i 's/self.seen.insert((own.dev(), own.ino()))/self.seen.insert((own.dev(), depth.into()))/' crates/convert/src/fonts.rs; }
+plant_style_not_told() { sed -i 's/is_exact: is_asked_for && self.has_style(ask)/is_exact: is_asked_for || self.has_style(ask)/' crates/convert/src/fonts.rs; }
 plant_loose_fuzz_pin() { sed -i 's/^libfuzzer-sys = "=/libfuzzer-sys = "/' fuzz/Cargo.toml; }

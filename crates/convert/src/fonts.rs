@@ -8,9 +8,10 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use paranoid_font::Face;
 
@@ -23,13 +24,20 @@ const EXTENSIONS: [&str; 4] = ["ttf", "otf", "ttc", "otc"];
 const DEEPEST: u32 = 8;
 /// The most files that are looked at. A machine for design work has some thousands.
 const MOST_FILES: usize = 20_000;
+/// The most folders that are looked into, should a link lead to where there are no fonts but much else. TeX's have some thousand.
+const MOST_FOLDERS: usize = 4096;
 /// The longest table that is read, in bytes. The largest character maps have some hundred thousand.
 const LONGEST_TABLE: u32 = 1 << 22;
+/// The most that is read of one file to learn its fonts' names, in bytes. The largest collections take some hundred thousand.
+const MOST_NAMING: u64 = 1 << 24;
+/// The most that is kept of all fonts' character maps, in bytes. Those of every Noto font take some 50 million. Fonts past that
+/// count as having no characters, and are still found by name.
+const MOST_MAPS: u64 = 1 << 28;
 /// The longest font that is handed over, in bytes: the largest there are, of Chinese, Japanese and Korean, have some 100 MB.
 const LONGEST_FONT: u64 = 1 << 28;
 
 /// What tells a font from others, and what a font has to have to be read at all.
-const NAMING: [[u8; 4]; 5] = [*b"head", *b"hhea", *b"maxp", *b"name", *b"OS/2"];
+const NAMING: [[u8; 4]; 6] = [*b"head", *b"hhea", *b"maxp", *b"name", *b"OS/2", *b"fvar"];
 /// The same with its characters.
 const MAPPING: [[u8; 4]; 4] = [*b"head", *b"hhea", *b"maxp", *b"cmap"];
 
@@ -63,6 +71,8 @@ struct Known {
     weight: u16,
     width: u16,
     is_italic: bool,
+    /// What can be set of it, such as `wght`, if it is a variable font.
+    axes: Vec<[u8; 4]>,
     /// The tables of its characters, once they were asked for; empty if they cannot be read.
     map: OnceLock<Vec<u8>>,
 }
@@ -72,7 +82,12 @@ struct Known {
 pub(crate) struct Installed {
     files: Vec<PathBuf>,
     fonts: Vec<Known>,
+    /// How much is kept of their character maps.
+    kept: AtomicU64,
 }
+
+/// Reads so many bytes from a place of a font file, or fails.
+type Source<'a> = &'a dyn Fn(&mut [u8], u64) -> io::Result<()>;
 
 /// A font that was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,16 +106,18 @@ impl Installed {
     }
 
     fn among(folders: &[PathBuf]) -> Self {
-        let mut files = BTreeSet::new();
+        let mut search = Search::default();
         for folder in folders {
-            gather(folder, 0, &mut files);
+            search.gather(folder, 0);
         }
         let mut all = Self::default();
-        for path in files {
+        for path in search.files {
             let number = all.files.len();
             let before = all.fonts.len();
             // What cannot be read is no font that could be used.
-            drop(look_into(&path, number, &mut all.fonts));
+            drop(open(&path).and_then(|file| {
+                look_into(&|to, at| file.read_exact_at(to, at), number, &mut all.fonts)
+            }));
             if all.fonts.len() > before {
                 all.files.push(path);
             }
@@ -120,70 +137,97 @@ impl Installed {
         }
     }
 
+    /// The font to draw with; or, where a character is asked for, the one to draw that character with.
     pub(crate) fn find(&self, ask: &Ask) -> Option<Found> {
         match ask.character {
-            None => self.named(ask),
-            Some(character) => self.with(character, ask),
+            None => self.choose(ask, &|_| true),
+            Some(character) => self.choose(ask, &|font| self.has(font, character)),
         }
     }
 
-    /// The first family asked for that is there; else one made to take its place; else the usual one.
-    fn named(&self, ask: &Ask) -> Option<Found> {
+    /// The first family asked for that is there; else one made to take its place; else the usual one. Only fonts that are
+    /// `fit` count.
+    fn choose(&self, ask: &Ask, fit: &dyn Fn(&Known) -> bool) -> Option<Found> {
         for family in &ask.families {
-            let names: &[&str] = match family {
-                Family::Named(name) => {
-                    if let Some(found) = self.of_family(name, ask) {
-                        return Some(Found { is_exact: true, ..found });
-                    }
-                    let alike = ALIKE.iter().find(|(own, _)| own.eq_ignore_ascii_case(name));
-                    let places = alike.map_or(&[][..], |(_, places)| places);
-                    if let Some(found) = places.iter().find_map(|name| self.of_family(name, ask)) {
-                        return Some(found);
-                    }
-                    continue;
+            let mut generic = family.clone();
+            if let Family::Named(name) = family {
+                if let Some(font) = self.of_family(name, ask, fit) {
+                    return Some(font.found(ask, true));
                 }
+                let alike = ALIKE.iter().find(|(own, _)| own.eq_ignore_ascii_case(name));
+                let places = alike.map_or(&[][..], |(_, places)| places);
+                if let Some(font) = places.iter().find_map(|name| self.of_family(name, ask, fit)) {
+                    return Some(font.found(ask, false));
+                }
+                // CSS has these in any letter case, which paranoid-svg does not know.
+                let Some(own) = Family::generic(name) else { continue };
+                generic = own;
+            }
+            let names: &[&str] = match generic {
                 Family::Serif => &SERIF,
                 Family::SansSerif => &SANS_SERIF,
                 Family::Monospace => &MONOSPACE,
                 // Linux has no usual ones.
-                Family::Cursive | Family::Fantasy => continue,
+                Family::Cursive | Family::Fantasy | Family::Named(_) => continue,
             };
-            if let Some(found) = self.usual(names, ask) {
-                return Some(Found { is_exact: true, ..found });
+            if let Some(font) = self.usual(names, ask, fit) {
+                return Some(font.found(ask, true));
             }
         }
-        let found = self.usual(&SERIF, ask).or_else(|| nearest(self.fonts.iter(), ask))?;
+        let any = || nearest(self.fonts.iter().filter(|font| fit(font)), ask);
+        let font = self.usual(&SERIF, ask, fit).or_else(any)?;
         // A drawing that names none has what every program takes then.
-        Some(Found { is_exact: ask.families.is_empty(), ..found })
+        Some(font.found(ask, ask.families.is_empty()))
     }
 
     /// The first of some families that is there, those before others that have letters of the slant asked for.
-    fn usual(&self, names: &[&str], ask: &Ask) -> Option<Found> {
-        let slanted = |name: &&&str| {
-            let is_it = |font: &Known| is_named(font, name) && font.is_italic == ask.is_italic;
-            self.fonts.iter().any(is_it)
-        };
-        let first = names.iter().find(slanted).or_else(|| {
-            names.iter().find(|name| self.fonts.iter().any(|font| is_named(font, name)))
-        });
-        self.of_family(first?, ask)
+    fn usual(&self, names: &[&str], ask: &Ask, fit: &dyn Fn(&Known) -> bool) -> Option<&Known> {
+        let all = || names.iter().filter_map(|name| self.of_family(name, ask, fit));
+        all().find(|font| font.is_italic == ask.is_italic).or_else(|| all().next())
     }
 
-    fn of_family(&self, name: &str, ask: &Ask) -> Option<Found> {
-        nearest(self.fonts.iter().filter(|font| is_named(font, name)), ask)
+    fn of_family(&self, name: &str, ask: &Ask, fit: &dyn Fn(&Known) -> bool) -> Option<&Known> {
+        nearest(self.fonts.iter().filter(|font| is_named(font, name) && fit(font)), ask)
     }
 
-    /// The nearest font that has a character.
-    fn with(&self, character: char, ask: &Ask) -> Option<Found> {
-        let has = |font: &&Known| {
-            let map = font.map.get_or_init(|| {
-                let path = self.files.get(font.file);
-                let file = path.and_then(|path| open(path).ok());
-                file.and_then(|file| tables(&file, font.index, &MAPPING).ok()).unwrap_or_default()
+    fn has(&self, font: &Known, character: char) -> bool {
+        let map = font.map.get_or_init(|| {
+            let file = self.files.get(font.file).and_then(|path| open(path).ok());
+            let map = file.and_then(|file| {
+                let source: Source<'_> = &|to, at| file.read_exact_at(to, at);
+                let most = MOST_MAPS.saturating_sub(self.kept.load(Ordering::Relaxed));
+                assembled(&tables(source, font.index, &MAPPING, &mut { most }).ok()?).ok()
             });
-            Face::parse(map, 0).is_ok_and(|face| face.glyph(character).is_some())
-        };
-        nearest(self.fonts.iter().filter(has), ask)
+            let map = map.unwrap_or_default();
+            self.kept.fetch_add(u64::try_from(map.len()).unwrap_or(u64::MAX), Ordering::Relaxed);
+            map
+        });
+        has_character(map, character)
+    }
+}
+
+fn has_character(map: &[u8], character: char) -> bool {
+    Face::parse(map, 0).is_ok_and(|face| face.glyph(character).is_some())
+}
+
+impl Known {
+    fn found(&self, ask: &Ask, is_asked_for: bool) -> Found {
+        Found { file: self.file, index: self.index, is_exact: is_asked_for && self.has_style(ask) }
+    }
+
+    /// Whether it is italic, bold, condensed or expanded if that is asked for, or can be made so. Nothing else makes it so.
+    fn has_style(&self, ask: &Ask) -> bool {
+        /// From here on a weight is bold: semi-bold.
+        const BOLD: u16 = 600;
+        /// Neither condensed nor expanded.
+        const NORMAL: u16 = 5;
+        let can = |axis: &[u8; 4]| self.axes.contains(axis);
+        let is_slanted = self.is_italic || can(b"ital") || can(b"slnt");
+        let is_bold = self.weight >= BOLD || can(b"wght");
+        let is_wide_right = self.width.cmp(&NORMAL) == ask.width.cmp(&NORMAL) || can(b"wdth");
+        (is_slanted || !ask.is_italic)
+            && (is_bold || ask.weight < BOLD)
+            && (is_wide_right || ask.width == NORMAL)
     }
 }
 
@@ -192,8 +236,8 @@ fn is_named(font: &Known, name: &str) -> bool {
 }
 
 /// The nearest of some fonts as CSS has it (CSS Fonts 3, 5.2): by width, then slant, then weight.
-fn nearest<'a>(among: impl Iterator<Item = &'a Known>, ask: &Ask) -> Option<Found> {
-    let distance = |font: &&Known| {
+fn nearest<'a>(among: impl Iterator<Item = &'a Known>, ask: &Ask) -> Option<&'a Known> {
+    among.min_by_key(|font| {
         // Of two that are as far, the one on the side that CSS looks at first.
         let is_width_wrong =
             if ask.width <= 5 { font.width > ask.width } else { font.width < ask.width };
@@ -207,9 +251,7 @@ fn nearest<'a>(among: impl Iterator<Item = &'a Known>, ask: &Ask) -> Option<Foun
             font.is_italic != ask.is_italic,
             (font.weight != ask.weight, Reverse(is_weight_right), font.weight.abs_diff(ask.weight)),
         )
-    };
-    let font = among.min_by_key(distance)?;
-    Some(Found { file: font.file, index: font.index, is_exact: false })
+    })
 }
 
 /// Where fonts are, by the XDG Base Directory Specification and by older custom.
@@ -227,18 +269,34 @@ fn folders(variable: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
     all
 }
 
-/// Every file below `folder` that is a font by its name. They come in order, so that the same is chosen each time.
-fn gather(folder: &Path, depth: u32, files: &mut BTreeSet<PathBuf>) {
-    let Ok(entries) = fs::read_dir(folder) else { return };
-    for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
-        if files.len() >= MOST_FILES {
+/// The files that are fonts by their names. They come in order, so that the same is chosen each time.
+#[derive(Default)]
+struct Search {
+    files: BTreeSet<PathBuf>,
+    /// The folders looked into, by device and number: links may go round, or lead to one place by many ways.
+    seen: BTreeSet<(u64, u64)>,
+}
+
+impl Search {
+    /// Adds every one below `folder`.
+    fn gather(&mut self, folder: &Path, depth: u32) {
+        let Ok(own) = fs::metadata(folder) else { return };
+        let is_enough = depth > DEEPEST || self.seen.len() >= MOST_FOLDERS;
+        if !own.is_dir() || is_enough || !self.seen.insert((own.dev(), own.ino())) {
             return;
         }
-        let extension = path.extension().and_then(|own| own.to_str()).unwrap_or_default();
-        if EXTENSIONS.iter().any(|own| own.eq_ignore_ascii_case(extension)) {
-            files.insert(path);
-        } else if depth < DEEPEST && path.is_dir() {
-            gather(&path, depth.saturating_add(1), files);
+        let Ok(entries) = fs::read_dir(folder) else { return };
+        for entry in entries.filter_map(Result::ok) {
+            if self.files.len() >= MOST_FILES {
+                return;
+            }
+            let path = entry.path();
+            let extension = path.extension().and_then(|own| own.to_str()).unwrap_or_default();
+            if EXTENSIONS.iter().any(|own| own.eq_ignore_ascii_case(extension)) {
+                self.files.insert(path);
+            } else if entry.file_type().is_ok_and(|own| own.is_dir() || own.is_symlink()) {
+                self.gather(&path, depth.saturating_add(1));
+            }
         }
     }
 }
@@ -248,15 +306,18 @@ fn open(path: &Path) -> io::Result<File> {
     if file.metadata()?.is_file() { Ok(file) } else { Err(io::ErrorKind::InvalidInput.into()) }
 }
 
-fn look_into(path: &Path, number: usize, fonts: &mut Vec<Known>) -> io::Result<()> {
-    let file = open(path)?;
-    for index in 0..count(&file)? {
-        let naming = tables(&file, index, &NAMING)?;
+/// Adds the fonts of a file.
+fn look_into(file: Source<'_>, number: usize, fonts: &mut Vec<Known>) -> io::Result<()> {
+    let mut left = MOST_NAMING;
+    for index in 0..count(file)? {
+        let found = tables(file, index, &NAMING, &mut left)?;
+        let naming = assembled(&found)?;
         let Ok(face) = Face::parse(&naming, 0) else { continue };
         let mut families = Vec::new();
         // A name is no longer than this in any font that is meant to be found by it.
         face.families(|name| families.push(name.take(128).collect()));
         let style = face.style();
+        let variations = found.list.iter().find(|(tag, _)| tag == b"fvar");
         fonts.push(Known {
             file: number,
             index,
@@ -264,30 +325,70 @@ fn look_into(path: &Path, number: usize, fonts: &mut Vec<Known>) -> io::Result<(
             weight: style.weight,
             width: style.width,
             is_italic: style.italic,
+            axes: variations.and_then(|(_, table)| axes(table)).unwrap_or_default(),
             map: OnceLock::new(),
         });
     }
     Ok(())
 }
 
-fn number(file: &File, at: u64) -> io::Result<u32> {
+/// Reads `data` as a font file, each way that files are read here: for what fuzzes it.
+pub(crate) fn exercise(data: &[u8]) {
+    let source: Source<'_> = &|to, at| {
+        let from = usize::try_from(at).ok().and_then(|at| data.get(at..)?.get(..to.len()));
+        to.copy_from_slice(from.ok_or(io::ErrorKind::UnexpectedEof)?);
+        Ok(())
+    };
+    let mut fonts = Vec::new();
+    // What was found before something was amiss is used too.
+    drop(look_into(source, 0, &mut fonts));
+    for font in fonts {
+        let map = tables(source, font.index, &MAPPING, &mut { MOST_NAMING });
+        if let Ok(map) = map.and_then(|map| assembled(&map)) {
+            has_character(&map, 'A');
+            has_character(&map, '\u{1f600}');
+        }
+    }
+}
+
+/// What can be set of a variable font, from its table `fvar`.
+fn axes(table: &[u8]) -> Option<Vec<[u8; 4]>> {
+    let number = |at: usize| {
+        let bytes = table.get(at..)?.first_chunk::<2>()?;
+        Some(usize::from(u16::from_be_bytes(*bytes)))
+    };
+    // Where the axes are, how many, and how long each is.
+    let (start, count, length) = (number(4)?, number(8)?, number(10)?);
+    let all = table.get(start..)?.chunks_exact(length.max(4)).take(count);
+    Some(all.filter_map(|axis| axis.first_chunk::<4>().copied()).collect())
+}
+
+fn number(file: Source<'_>, at: u64) -> io::Result<u32> {
     let mut bytes = [0; 4];
-    file.read_exact_at(&mut bytes, at)?;
+    file(&mut bytes, at)?;
     Ok(u32::from_be_bytes(bytes))
 }
 
 /// How many fonts a file has: one, but for a collection.
-fn count(file: &File) -> io::Result<u32> {
+fn count(file: Source<'_>) -> io::Result<u32> {
     /// The most of a collection that are looked at. The largest have some dozens.
     const MOST: u32 = 256;
     let is_collection = number(file, 0)?.to_be_bytes() == *b"ttcf";
     if is_collection { Ok(number(file, 8)?.min(MOST)) } else { Ok(1) }
 }
 
-/// A font of the `wanted` tables of a font alone, as far as it has them.
-fn tables(file: &File, index: u32, wanted: &[[u8; 4]]) -> io::Result<Vec<u8>> {
-    /// The length of what is before the list of tables, and of an entry in it.
-    const LENGTHS: (u32, u32) = (12, 16);
+/// Some tables of a font, by their names.
+struct Tables {
+    /// What the font begins with, which says what kind it is.
+    kind: u32,
+    list: Vec<([u8; 4], Vec<u8>)>,
+}
+
+/// The length of what is before a font's list of tables, and of an entry in it.
+const LENGTHS: (u32, u32) = (12, 16);
+
+/// Those of the `wanted` tables that a font has. They may have `left` bytes together, and what they take is taken from it.
+fn tables(file: Source<'_>, index: u32, wanted: &[[u8; 4]], left: &mut u64) -> io::Result<Tables> {
     /// The most tables that a font is thought to have. Few have 30.
     const MOST: u16 = 256;
     let is_collection = number(file, 0)?.to_be_bytes() == *b"ttcf";
@@ -295,33 +396,49 @@ fn tables(file: &File, index: u32, wanted: &[[u8; 4]]) -> io::Result<Vec<u8>> {
     let start = if is_collection { u64::from(number(file, place)?) } else { 0 };
     let kind = number(file, start)?;
     let mut count = [0; 2];
-    file.read_exact_at(&mut count, start.saturating_add(4))?;
-    let mut found = Vec::new();
+    file(&mut count, start.saturating_add(4))?;
+    let mut list: Vec<([u8; 4], Vec<u8>)> = Vec::new();
     for entry in 0..u16::from_be_bytes(count).min(MOST) {
         let entry = u64::from(entry).saturating_mul(LENGTHS.1.into());
         let at = start.saturating_add(LENGTHS.0.into()).saturating_add(entry);
         let tag = number(file, at)?.to_be_bytes();
         let length = number(file, at.saturating_add(12))?;
-        if wanted.contains(&tag) && length <= LONGEST_TABLE {
-            let mut table = vec![0; usize::try_from(length).unwrap_or_default()];
-            file.read_exact_at(&mut table, number(file, at.saturating_add(8))?.into())?;
-            found.push((tag, length, table));
+        let is_had = list.iter().any(|(own, _)| *own == tag);
+        if !wanted.contains(&tag) || is_had || length > LONGEST_TABLE {
+            continue;
         }
+        *left = left.checked_sub(length.into()).ok_or(io::ErrorKind::FileTooLarge)?;
+        let length = usize::try_from(length).unwrap_or_default();
+        let mut table = Vec::new();
+        table.try_reserve_exact(length)?;
+        table.resize(length, 0);
+        file(&mut table, number(file, at.saturating_add(8))?.into())?;
+        list.push((tag, table));
     }
-    let count = u16::try_from(found.len()).unwrap_or(u16::MAX);
-    let mut font = kind.to_be_bytes().to_vec();
+    Ok(Tables { kind, list })
+}
+
+/// A font of these tables alone.
+fn assembled(tables: &Tables) -> io::Result<Vec<u8>> {
+    let count = u16::try_from(tables.list.len()).unwrap_or(u16::MAX);
+    let mut at = LENGTHS.0.saturating_add(LENGTHS.1.saturating_mul(count.into()));
+    let bytes = tables.list.iter().map(|(_, table)| table.len());
+    let whole = bytes.fold(usize::try_from(at).unwrap_or(0), usize::saturating_add);
+    let mut font = Vec::new();
+    font.try_reserve_exact(whole)?;
+    font.extend(tables.kind.to_be_bytes());
     font.extend(count.to_be_bytes());
     // Three numbers that help to search the list, which nobody here does.
     font.extend([0; 6]);
-    let mut at = LENGTHS.0.saturating_add(LENGTHS.1.saturating_mul(count.into()));
-    for (tag, length, _) in &found {
+    for (tag, table) in &tables.list {
+        let length = u32::try_from(table.len()).unwrap_or(u32::MAX);
         font.extend(tag);
         font.extend([0; 4]);
         font.extend(at.to_be_bytes());
         font.extend(length.to_be_bytes());
-        at = at.saturating_add(*length);
+        at = at.saturating_add(length);
     }
-    for (_, _, table) in found {
+    for (_, table) in &tables.list {
         font.extend(table);
     }
     Ok(font)
@@ -329,10 +446,11 @@ fn tables(file: &File, index: u32, wanted: &[[u8; 4]]) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
 
-    use super::{Ask, Family, Installed, Known, folders};
+    use super::{Ask, Family, Installed, Known, NAMING, Search, folders, tables};
 
     fn ask(families: &[Family], weight: u16, is_italic: bool) -> Ask {
         Ask { families: families.to_vec(), weight, width: 5, is_italic, character: None }
@@ -351,10 +469,11 @@ mod tests {
             weight: own.1,
             width: own.2,
             is_italic: own.3,
+            axes: Vec::new(),
             map: OnceLock::new(),
         };
         let fonts = fonts.iter().enumerate().map(known).collect();
-        Installed { files: Vec::new(), fonts }
+        Installed { fonts, ..Installed::default() }
     }
 
     fn found(all: &Installed, ask: &Ask) -> Option<(usize, bool)> {
@@ -375,6 +494,8 @@ mod tests {
             (vec![named("none")], (0, false)),
             (vec![Family::Cursive], (0, false)),
             (vec![], (0, true)),
+            (vec![named("Sans-Serif")], (1, true)),
+            (vec![named("system-ui")], (1, true)),
         ] {
             assert_eq!(found(&all, &ask(&families, 400, false)), Some(wanted), "{families:?}");
         }
@@ -391,7 +512,75 @@ mod tests {
         assert_eq!(found(&all, &ask(&[Family::Serif], 400, true)), Some((1, true)));
         assert_eq!(found(&all, &ask(&[Family::Serif], 400, false)), Some((0, true)));
         let all = installed(&[("DejaVu Serif", 400, 5, false)]);
-        assert_eq!(found(&all, &ask(&[Family::Serif], 400, true)), Some((0, true)));
+        assert_eq!(found(&all, &ask(&[Family::Serif], 400, true)), Some((0, false)));
+    }
+
+    #[test]
+    fn a_style_that_is_not_there_is_told() {
+        let mut all = installed(&[("x", 400, 5, false)]);
+        let asks = [(700, 5, false), (400, 5, true), (400, 3, false), (400, 7, false)];
+        let is_exact = |all: &Installed, (weight, width, is_italic)| {
+            let ask = Ask { width, ..ask(&[named("x")], weight, is_italic) };
+            found(all, &ask).unwrap().1
+        };
+        for ask in asks {
+            assert!(!is_exact(&all, ask), "{ask:?}");
+        }
+        assert!(is_exact(&all, (500, 5, false)));
+        all.fonts[0].axes = vec![*b"wght", *b"slnt", *b"wdth"];
+        for ask in asks {
+            assert!(is_exact(&all, ask), "{ask:?}");
+        }
+        // A family that is bold by nature is what was asked for.
+        assert!(is_exact(&installed(&[("x", 900, 3, true)]), (400, 5, false)));
+    }
+
+    #[test]
+    fn a_character_is_taken_from_the_families_asked_for_first() {
+        let all = installed(&[("a", 400, 5, false), ("b", 700, 5, false), ("c", 400, 5, false)]);
+        let asked = ask(&[named("c"), named("b")], 400, false);
+        // As if only `a` and `b` had it.
+        let font = all.choose(&asked, &|font| font.file < 2).unwrap();
+        assert_eq!(font.file, 1);
+        let font = all.choose(&asked, &|font| font.file < 1).unwrap();
+        assert_eq!(font.file, 0);
+    }
+
+    #[test]
+    fn links_that_go_round_are_followed_once() {
+        let folder =
+            std::env::temp_dir().join(format!("para-convert-links-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["a", "b", "c", "d", "e", "f"] {
+            std::os::unix::fs::symlink(&folder, folder.join(name)).unwrap();
+        }
+        std::fs::write(folder.join("x.ttf"), "").unwrap();
+        let mut search = Search::default();
+        search.gather(&folder, 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!((search.files.len(), search.seen.len()), (1, 1));
+    }
+
+    /// A file whose list names one table over and over would otherwise be read over and over.
+    #[test]
+    fn what_a_damaged_font_makes_us_read_is_limited() {
+        const LENGTH: u32 = 1 << 20;
+        let entry = [&b"name\0\0\0\0\0\0\0\0"[..], &LENGTH.to_be_bytes()].concat();
+        let mut font = b"\0\x01\0\0\x01\0\0\0\0\0\0\0".to_vec();
+        font.extend(entry.repeat(256));
+        let read = Cell::new(0);
+        let source = |to: &mut [u8], at: u64| {
+            read.set(read.get() + to.len());
+            let from = font.get(usize::try_from(at).unwrap()..).unwrap_or_default();
+            let length = from.len().min(to.len());
+            to[..length].copy_from_slice(&from[..length]);
+            Ok(())
+        };
+        let mut left = u64::from(LENGTH) + 1;
+        assert_eq!(tables(&source, 0, &NAMING, &mut left).unwrap().list.len(), 1);
+        assert_eq!(left, 1);
+        assert!(read.get() < 2 << 20);
+        assert!(tables(&source, 0, &NAMING, &mut left).is_err());
     }
 
     /// The order in which CSS has the weights looked through.
@@ -410,7 +599,7 @@ mod tests {
         assert_eq!(weights(&[500, 600], 700), 600);
         let all = installed(&[("x", 400, 3, true), ("x", 700, 5, true), ("x", 400, 5, false)]);
         assert_eq!(found(&all, &ask(&[named("x")], 400, true)), Some((1, true)));
-        assert_eq!(found(&all, &ask(&[named("x")], 700, false)), Some((2, true)));
+        assert_eq!(found(&all, &ask(&[named("x")], 700, false)), Some((2, false)));
     }
 
     #[test]
@@ -420,7 +609,7 @@ mod tests {
         assert_eq!(all.files.len(), 1);
         let with = |character| Ask { character: Some(character), ..ask(&[], 400, false) };
         assert_eq!(found(&all, &ask(&[named("para test")], 400, false)), Some((0, true)));
-        assert_eq!(found(&all, &with('A')), Some((0, false)));
+        assert_eq!(found(&all, &with('A')), Some((0, true)));
         assert_eq!(found(&all, &with('\u{4e00}')), None);
         assert_eq!(all.open(0).unwrap().1, 628);
         assert!(all.open(1).is_err());

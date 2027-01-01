@@ -154,7 +154,8 @@ pub(crate) struct Settings {
 /// The most pixels if nobody says: as paranoid-codecs has it, some 14000 by 14000.
 const USUAL_PIXELS: u64 = 200_000_000;
 /// The decoders' work for one file: some 70 seconds. The largest pictures allowed take a few.
-const MOST_WORK: u64 = 1 << 36;
+/// While fuzzing, half a second's: otherwise an input that is only slow would look like one that hangs.
+const MOST_WORK: u64 = if cfg!(fuzzing) { 1 << 29 } else { 1 << 36 };
 
 /// A JPEG's quality if nobody says: what is lost is hard to see even beside the original.
 const USUAL_QUALITY: u8 = 90;

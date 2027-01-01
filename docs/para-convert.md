@@ -168,7 +168,7 @@ Files:
 | CMYK | approximate RGB, warn | error |
 | frames of an animation, other pictures of an icon, pages of a TIFF | the one that programs for still pictures show, warn; `--frame` says which is meant, and is silent | error |
 | EXIF or XMP that is there and cannot be read yet: PSD, XCF, raw, GIF | not in the output, warn | error |
-| a font that a drawing names and that is not installed | another is used, warn | error |
+| a font that a drawing names and that is not installed, or not in the italic, bold or width asked for | another is used, warn | error |
 | what a decoder does not support | left out, warn | error |
 | **rest of a damaged file** | **error that names `--allow-damaged`**, with which it is a warning | error |
 
@@ -215,8 +215,8 @@ crates/convert   para-convert: options, requests, formats, losses, the two proce
 - HEIC is always built in: releases are to have it, and a build without it would be one more to check. HEVC is under
   patents, which is for whoever distributes to weigh.
 - Gate: the standard's `starters/rust`, in Docker, with plants, panic sites and test floors, run by GitHub on
-  `main`, on sessions' branches, and every day. Fuzzed with every push, and longer every day: JSON, requests and arguments, what the two
-  processes say to each other, and the whole conversion, whose output has to be read again at the same size.
+  `main`, on sessions' branches, and every day. Fuzzed with every push, and longer every day: JSON, requests and arguments, font files, what the
+  two processes say to each other, and the whole conversion, whose output has to be read again at the same size.
 - The promises above are tested as properties, from outside, on the built program: any bytes at all on standard
   input give one valid JSON object, judged by a JSON parser that is not ours (Python's, in the test image); and
   a child that aborts or is killed is told of.
@@ -251,6 +251,8 @@ Still missing from step 2:
 - **EXIF and XMP of PSD, XCF and raw, and XMP of GIF** cannot be read yet. A warning says so where there seem to be any.
 - **A panic in the child** is caught and told of by the code, and no test makes one.
 - **Failing each system call of the writing of files once** (TS-25).
+- **`font-family="inherit"`** is taken for a font of that name by paranoid-svg, so the usual font is used, with a warning.
+- **Slanting or thickening a font** that has no italic or bold, as browsers do. It is warned of.
 - **Fontconfig's settings** are not read: which fonts stand for `serif` and the like is a list in `fonts.rs`.
 - **Threads for one large picture.** Several files are converted at once, one by one processor each.
 

@@ -16,7 +16,7 @@ use crate::fonts::Installed;
 pub(crate) const LONGEST_LINE: u64 = 1 << 16;
 /// The most questions of one drawing that are answered: more than the fonts and the characters without one that any sound drawing
 /// has, and a second of work where hundreds of fonts are looked through.
-const MOST_QUESTIONS: u32 = 4096;
+const MOST_QUESTIONS: usize = 4096;
 /// The most families of a question that are told, and of their names the most characters. CSS in the wild has a handful.
 const MOST_FAMILIES: usize = 64;
 /// See [`MOST_FAMILIES`].
@@ -25,7 +25,7 @@ const LONGEST_NAME: usize = 128;
 const MOST_BYTES: u64 = 1 << 29;
 
 /// A family as CSS names it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Family {
     Named(String),
     Serif,
@@ -44,8 +44,19 @@ const GENERIC: [(&str, Family); 5] = [
     ("monospace", Family::Monospace),
 ];
 
+impl Family {
+    /// The generic family of a name, in any letter case. Browsers' names for what a desktop's own programs use count too.
+    pub(crate) fn generic(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("system-ui") {
+            return Some(Self::SansSerif);
+        }
+        let own = GENERIC.iter().find(|(own, _)| own.eq_ignore_ascii_case(name));
+        own.map(|(_, family)| family.clone())
+    }
+}
+
 /// A font that a drawing wants.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Ask {
     pub(crate) families: Vec<Family>,
     /// 1 to 1000; 400 is regular.
@@ -68,7 +79,11 @@ impl Ask {
             Wanted::Monospace => Family::Monospace,
         };
         Self {
-            families: query.families.iter().take(MOST_FAMILIES).map(family).collect(),
+            // One without a name is what paranoid-svg has where the drawing names none.
+            families: (query.families.iter().filter(|own| **own != Wanted::Name("")))
+                .take(MOST_FAMILIES)
+                .map(family)
+                .collect(),
             weight: query.weight,
             width: query.width,
             is_italic: query.italic,
@@ -97,6 +112,9 @@ impl Ask {
         let object = object(text)?;
         let number = |name: &str| u16::try_from(number(&object, name)?).ok();
         let Value::Array(families) = object.get("families")? else { return None };
+        if families.len() > MOST_FAMILIES {
+            return None;
+        }
         let families = families.iter().map(|family| {
             let Value::Object(family) = family else { return None };
             match (family.get("name"), family.get("generic")) {
@@ -138,8 +156,11 @@ fn number(object: &Object, name: &str) -> Option<u64> {
 /// The child's side: a source of fonts for paranoid-svg.
 #[derive(Debug)]
 pub(crate) struct Asked {
-    /// Gone once anything went wrong with it: no more is asked then.
     talk: RefCell<Option<BufReader<File>>>,
+    /// Something went wrong with it, and no more is asked. It stays open: the filter does not allow to close anything.
+    is_over: Cell<bool>,
+    /// What was asked, and the answer: a file's number and a place in it.
+    answers: RefCell<BTreeMap<Ask, Option<(u64, u32)>>>,
     /// The files had so far, by the parent's numbers.
     files: RefCell<BTreeMap<u64, &'static [u8]>>,
     /// Another font was taken for one that the drawing names.
@@ -160,7 +181,13 @@ impl Asked {
     /// Nobody is asked, and there are no fonts.
     pub(crate) fn nobody() -> Self {
         let files = RefCell::new(BTreeMap::new());
-        Self { talk: RefCell::new(None), files, is_other: Cell::new(false) }
+        Self {
+            talk: RefCell::new(None),
+            is_over: Cell::new(false),
+            answers: RefCell::new(BTreeMap::new()),
+            files,
+            is_other: Cell::new(false),
+        }
     }
 
     /// Has `own` use what it asks on.
@@ -172,18 +199,30 @@ impl Asked {
         self.is_other.get()
     }
 
-    fn ask(&self, ask: &Ask) -> Option<Font<'static>> {
-        let mut talk = self.talk.borrow_mut();
-        let answer = self.answer(talk.as_mut()?, ask);
-        if answer.is_err() {
-            // What comes next on the line could be the middle of a font.
-            *talk = None;
+    fn ask(&self, ask: Ask) -> Option<Font<'static>> {
+        let mut answers = self.answers.borrow_mut();
+        if let Some(had) = answers.get(&ask) {
+            return self.font((*had)?);
         }
-        answer.ok().flatten()
+        let mut talk = self.talk.borrow_mut();
+        // The parent ends the talk with one who asks more.
+        if self.is_over.get() || answers.len() >= MOST_QUESTIONS {
+            return None;
+        }
+        let answer = self.answer(talk.as_mut()?, &ask);
+        // What comes next on the line could be the middle of a font.
+        self.is_over.set(answer.is_err());
+        let answer = answer.ok().flatten();
+        answers.insert(ask, answer);
+        self.font(answer?)
     }
 
-    /// The font, if there is one. An error if that was no answer.
-    fn answer(&self, talk: &mut BufReader<File>, ask: &Ask) -> io::Result<Option<Font<'static>>> {
+    fn font(&self, (file, index): (u64, u32)) -> Option<Font<'static>> {
+        Some(Font { data: self.files.borrow().get(&file)?, index })
+    }
+
+    /// The font's file and its place there, if there is one. An error if that was no answer.
+    fn answer(&self, talk: &mut BufReader<File>, ask: &Ask) -> io::Result<Option<(u64, u32)>> {
         let odd = || io::Error::from(io::ErrorKind::InvalidData);
         talk.get_mut().write_all(format!("{}\n", ask.to_json()).as_bytes())?;
         let mut line = Vec::new();
@@ -192,37 +231,52 @@ impl Asked {
         let Some(file) = number(&answer, "file") else { return Ok(None) };
         let index = number(&answer, "index").and_then(|own| u32::try_from(own).ok());
         let index = index.ok_or_else(odd)?;
-        let mut files = self.files.borrow_mut();
         if let Some(length) = number(&answer, "length") {
-            let length = usize::try_from(length).map_err(io::Error::other)?;
             let mut data = Vec::new();
-            data.try_reserve_exact(length)?;
-            data.resize(length, 0);
+            let room = usize::try_from(length).unwrap_or(usize::MAX);
+            if data.try_reserve_exact(room).is_err() {
+                // It is sent all the same, and there is a next answer behind it.
+                skip(talk, length)?;
+                return Ok(None);
+            }
+            data.resize(room, 0);
             talk.read_exact(&mut data)?;
             // The process is one file's alone, and ends with it.
-            files.insert(file, data.leak());
+            self.files.borrow_mut().insert(file, data.leak());
         }
         if ask.character.is_none() && answer.get("exact") != Some(&Value::Bool(true)) {
             self.is_other.set(true);
         }
-        let data = files.get(&file).ok_or_else(odd)?;
-        Ok(Some(Font { data, index }))
+        Ok(Some((file, index)))
     }
+}
+
+/// Reads so many bytes, and forgets them.
+fn skip(from: &mut impl Read, length: u64) -> io::Result<()> {
+    let mut left = length;
+    let mut some = [0; 4096];
+    while left > 0 {
+        let most = usize::try_from(left).unwrap_or(usize::MAX).min(some.len());
+        let (some, _) = some.split_at_mut(most);
+        from.read_exact(some)?;
+        left = left.saturating_sub(u64::try_from(most).unwrap_or(u64::MAX));
+    }
+    Ok(())
 }
 
 impl Fonts for Asked {
     fn find(&self, query: &Query<'_>) -> Option<Font<'_>> {
-        self.ask(&Ask::new(query, None))
+        self.ask(Ask::new(query, None))
     }
 
     fn with(&self, c: char, query: &Query<'_>) -> Option<Font<'_>> {
-        self.ask(&Ask::new(query, Some(c)))
+        self.ask(Ask::new(query, Some(c)))
     }
 }
 
 /// The parent's side, for one child.
 pub(crate) struct Answering {
-    questions: u32,
+    questions: usize,
     /// What may still be sent.
     bytes: u64,
     /// Which files the child has.
@@ -242,8 +296,11 @@ impl Answering {
         to: &mut impl Write,
     ) -> io::Result<()> {
         self.questions = self.questions.saturating_add(1);
-        let found = if self.questions > MOST_QUESTIONS { None } else { all.find(ask) };
-        let Some(found) = found else { return writeln!(to, "{{}}") };
+        if self.questions > MOST_QUESTIONS {
+            // Our own child stops before that.
+            return Err(io::ErrorKind::QuotaExceeded.into());
+        }
+        let Some(found) = all.find(ask) else { return writeln!(to, "{{}}") };
         let number = u64::try_from(found.file).unwrap_or(u64::MAX);
         let answer = Object::new()
             .with("file", number)
@@ -256,10 +313,8 @@ impl Answering {
         let Some((font, length)) = opened else { return writeln!(to, "{{}}") };
         self.bytes = self.bytes.saturating_sub(length);
         writeln!(to, "{}", answer.with("length", length))?;
-        if io::copy(&mut font.take(length), to)? != length {
-            // It became shorter meanwhile.
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
+        // What was promised is sent, even if the file became shorter meanwhile: a damaged font is no harm.
+        io::copy(&mut font.chain(io::repeat(0)).take(length), to)?;
         self.sent.push(found.file);
         Ok(())
     }
@@ -267,7 +322,22 @@ impl Answering {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ask, Family, GENERIC};
+    use super::{Answering, Ask, Family, GENERIC, MOST_FAMILIES, MOST_QUESTIONS};
+    use crate::fonts::Installed;
+
+    #[test]
+    fn who_asks_too_much_gets_no_answer() {
+        let families = vec![Family::Serif; MOST_FAMILIES];
+        let mut ask = Ask { families, weight: 1, width: 1, is_italic: false, character: Some('a') };
+        let (mut answering, none) = (Answering::new(), Installed::default());
+        for _ in 0..MOST_QUESTIONS {
+            answering.answer(&ask, &none, &mut Vec::new()).unwrap();
+        }
+        assert!(answering.answer(&ask, &none, &mut Vec::new()).is_err());
+        assert!(Ask::from_json(ask.to_json().to_string().as_bytes()).is_some());
+        ask.families.push(Family::Serif);
+        assert!(Ask::from_json(ask.to_json().to_string().as_bytes()).is_none());
+    }
 
     #[test]
     fn a_question_is_read_back_as_it_was_asked() {

@@ -9,6 +9,7 @@ use paranoid_pixels::Size;
 use crate::child::{Report, converted};
 use crate::decode::decode;
 use crate::encode::encode;
+use crate::fonts;
 use crate::format::Format;
 use crate::options::{Chroma, Settings};
 use crate::request::{Asked as Request, from_arguments, from_json};
@@ -42,6 +43,11 @@ pub fn talk(data: &[u8]) {
             Some(&report)
         );
     }
+}
+
+/// Reads `data` as a font file that is installed.
+pub fn fonts(data: &[u8]) {
+    fonts::exercise(data);
 }
 
 /// The most pixels of a fuzzed picture, so that an input takes milliseconds.

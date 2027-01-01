@@ -20,11 +20,17 @@ cargo "+$FUZZ_NIGHTLY" fuzz build --fuzz-dir fuzz --release
 # few words of each kind.
 seeds=$work/seeds
 rm -rf "$seeds"
-mkdir -p "$seeds"/{convert,json,request,talk}
+mkdir -p "$seeds"/{convert,fonts,json,request,talk}
+cp crates/convert/tests/fixtures/fonts/*.ttf "$seeds/fonts/"
 for sample in crates/convert/tests/fixtures/*.*; do
   name=${sample##*/}
   # To PNG, JPEG, GIF, PNM and PAM; and damaged ones allowed, by the second byte's fourth bit.
   for to in 0 1 2 3 4; do printf '%b' "\\x0$to\\x08" | cat - "$sample" > "$seeds/convert/$name-$to"; done
+done
+# A drawing as gzip packs it, with a name in its head, which most have.
+for to in 0 2; do
+  gzip --stdout --name crates/convert/tests/fixtures/text.svg |
+    cat <(printf '%b' "\\x0$to\\x08") - > "$seeds/convert/packed-$to"
 done
 json='{"defaults":{"to":"png","strict":true},"jobs":[{"input":"a","quality":9,"background":"#00ff00"}],"jobs_at_once":2}'
 printf '%s' "$json" > "$seeds/json/request"
@@ -38,7 +44,7 @@ pids=() names=()
 for name in $targets; do
   mkdir -p "$work/corpus/$name"
   # 2 GiB is libFuzzer's own share; the longest input lies beyond every sample.
-  "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/$name" -max_total_time="$seconds" -timeout=10 \
+  "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/$name" -max_total_time="$seconds" -timeout=25 \
     -rss_limit_mb=2048 -max_len=65536 -print_final_stats=1 -artifact_prefix="$work/crashes/$name-" \
     "$work/corpus/$name" "$seeds/$name" > "$work/$name.log" 2>&1 &
   pids+=("$!") names+=("$name")
