@@ -9,51 +9,75 @@ const KIND: u16 = 0x00FE;
 
 /// The type of a number of 16 bits.
 pub(crate) const SHORT: u16 = 3;
-/// An entry's length: its tag, its type, a count, and the value or where it is.
-const ENTRY: usize = 12;
+/// The most entries that are looked at in a directory: as many as a TIFF can have. A `BigTIFF` can claim more.
+const MOST_ENTRIES: u64 = 65_535;
 
-/// A file with a sound beginning. `BigTIFF`, whose places have 64 bits, is not read here.
+/// A file with a sound beginning.
 #[derive(Clone, Copy)]
 pub(crate) struct Tiff<'a> {
     data: &'a [u8],
     /// Whether the lower byte of a number comes first.
     pub(crate) is_little: bool,
+    /// Whether it is a `BigTIFF`, whose places and counts have 64 bits.
+    is_big: bool,
 }
 
 impl<'a> Tiff<'a> {
     pub(crate) fn new(data: &'a [u8]) -> Option<Self> {
-        match data.first_chunk::<4>()? {
-            b"II*\0" => Some(Self { data, is_little: true }),
-            b"MM\0*" => Some(Self { data, is_little: false }),
-            _ => None,
-        }
+        let (is_little, is_big) = match data.first_chunk::<4>()? {
+            b"II*\0" => (true, false),
+            b"MM\0*" => (false, false),
+            b"II+\0" => (true, true),
+            b"MM\0+" => (false, true),
+            _ => return None,
+        };
+        Some(Self { data, is_little, is_big })
     }
 
     pub(crate) fn short(self, at: usize) -> Option<u16> {
-        let bytes = *self.data.get(at..)?.first_chunk::<2>()?;
-        Some(if self.is_little { u16::from_le_bytes(bytes) } else { u16::from_be_bytes(bytes) })
+        self.number(at, 2).and_then(|own| u16::try_from(own).ok())
     }
 
+    /// A number of so many bytes, 8 at most.
+    fn number(self, at: usize, length: usize) -> Option<u64> {
+        let bytes = self.data.get(at..at.checked_add(length)?)?;
+        let join = |all: u64, byte: &u8| (all << 8) | u64::from(*byte);
+        Some(if self.is_little {
+            bytes.iter().rev().fold(0, join)
+        } else {
+            bytes.iter().fold(0, join)
+        })
+    }
+
+    /// The place of something, which is told at `at`.
     fn place(self, at: usize) -> Option<usize> {
-        let bytes = *self.data.get(at..)?.first_chunk::<4>()?;
-        let place = if self.is_little { u32::from_le_bytes } else { u32::from_be_bytes };
-        usize::try_from(place(bytes)).ok()
+        let length = if self.is_big { 8 } else { 4 };
+        self.number(at, length).and_then(|own| usize::try_from(own).ok())
     }
 
     /// Where the first directory is.
     pub(crate) fn first(self) -> Option<usize> {
-        self.place(4)
+        self.place(if self.is_big { 8 } else { 4 })
+    }
+
+    /// Where the entries of the directory at `place` begin, how many they are, and the length of each: its
+    /// tag, its type, a count, and the value or where it is.
+    fn entries(self, place: usize) -> Option<(usize, usize, usize)> {
+        let (head, entry) = if self.is_big { (8, 20) } else { (2, 12) };
+        let count = self.number(place, head).filter(|count| *count <= MOST_ENTRIES)?;
+        Some((place.checked_add(head)?, usize::try_from(count).ok()?, entry))
     }
 
     /// The type of a tag's value in the directory at `place`, and where the value is, or is told.
     pub(crate) fn find(self, place: usize, tag: u16) -> Option<(u16, usize)> {
-        let first = place.checked_add(2)?;
-        (0..usize::from(self.short(place)?)).find_map(|number| {
-            let entry = first.checked_add(number.checked_mul(ENTRY)?)?;
+        let (first, count, length) = self.entries(place)?;
+        let value = if self.is_big { 12 } else { 8 };
+        (0..count).find_map(|number| {
+            let entry = first.checked_add(number.checked_mul(length)?)?;
             if self.short(entry)? != tag {
                 return None;
             }
-            Some((self.short(entry.checked_add(2)?)?, entry.checked_add(8)?))
+            Some((self.short(entry.checked_add(2)?)?, entry.checked_add(value)?))
         })
     }
 
@@ -65,11 +89,11 @@ impl<'a> Tiff<'a> {
         let mut next = self.first();
         for _ in 0..MOST {
             let Some(place) = next.filter(|place| *place != 0) else { break };
-            let Some(entries) = self.short(place) else { break };
-            let kind = self.find(place, KIND).and_then(|(_, at)| self.place(at)).unwrap_or(0);
+            let Some((first, entries, length)) = self.entries(place) else { break };
+            let kind = self.find(place, KIND).and_then(|(_, at)| self.number(at, 4)).unwrap_or(0);
             count = count.saturating_add(u32::from(kind & 1 == 0));
-            let end = usize::from(entries).saturating_mul(ENTRY).saturating_add(2);
-            next = place.checked_add(end).and_then(|at| self.place(at));
+            let end = first.saturating_add(entries.saturating_mul(length));
+            next = self.place(end);
         }
         count.max(1)
     }
@@ -106,5 +130,19 @@ mod tests {
         for length in 4..whole.len() {
             assert!(Tiff::new(&whole[..length]).unwrap().pages() <= 2);
         }
+    }
+
+    #[test]
+    fn a_big_tiff_has_pages_too() {
+        let mut file = b"MM\0+\0\x08\0\0\0\0\0\0\0\0\0\x10".to_vec();
+        // A directory of one entry has 8 + 20 + 8 bytes.
+        for next in [52_u64, 0] {
+            file.extend(1_u64.to_be_bytes());
+            file.extend(b"\0\xfe\0\x04\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0");
+            file.extend(next.to_be_bytes());
+        }
+        assert_eq!(Tiff::new(&file).unwrap().pages(), 2);
+        file[16..24].fill(0xff);
+        assert_eq!(Tiff::new(&file).unwrap().pages(), 1);
     }
 }

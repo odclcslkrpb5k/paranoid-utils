@@ -528,13 +528,32 @@ fn a_converter_that_is_killed_is_told_of() {
 fn one_file_by_two_names_is_one_output() {
     let folder = Folder::new().with("a.ppm", PPM).with("real.png", b"old");
     std::os::unix::fs::symlink("real.png", folder.0.join("link.png")).unwrap();
-    for (one, other) in [("b.png", "./b.png"), ("link.png", "real.png")] {
+    for (one, other) in [
+        ("b.png", "./b.png"),
+        ("link.png", "real.png"),
+        ("new/b.png", "./new/./b.png"),
+        ("new/x/../b.png", "new/b.png"),
+    ] {
         let jobs = format!(
             r#"{{"jobs":[{{"input":"a.ppm","output":"{one}","force":true}},{{"input":"a.ppm","output":"{other}","force":true}}]}}"#
         );
         assert_eq!(refusal(&ask(&folder, &jobs).0), r#""invalid_request""#, "{one} {other}");
     }
     assert_eq!(folder.read("real.png"), b"old");
+}
+
+/// Each control character of a name takes six bytes of the answer, and a name may be there four times.
+#[test]
+fn an_answer_cannot_grow_without_bounds() {
+    let folder = Folder::new();
+    let request = |jobs: usize| {
+        let jobs: Vec<String> = (0..jobs).map(|own| format!(r#"{{"input":"{own}"}}"#)).collect();
+        let (output, jobs) = ("\\u0001".repeat(200), jobs.join(","));
+        format!(r#"{{"defaults":{{"to":"png","output":"{output}/"}},"jobs":[{jobs}]}}"#)
+    };
+    let (answer, status) = ask(&folder, &request(40_000));
+    assert_eq!((refusal(&answer), status), (r#""invalid_request""#.into(), 2));
+    assert!(answer.to_string().len() < 1000);
 }
 
 #[test]

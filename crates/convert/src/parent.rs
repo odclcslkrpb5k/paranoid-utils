@@ -5,11 +5,13 @@ use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
+
+use para_json::Value;
 
 use crate::child::{NAMED_TGA, ROLE, Report};
 use crate::fault::{Code, Fault};
@@ -22,6 +24,9 @@ use crate::request::{Job, Place, Request};
 const OPEN_FLAGS: i32 = 0o4000 | 0o400;
 /// The longest report that is read, in bytes. A true one is a few hundred.
 const LONGEST_REPORT: u64 = 1 << 16;
+
+/// The most that names of files may take of one answer, in bytes. It is put together in memory.
+const LONGEST_NAMES: usize = 64 << 20;
 
 /// A job whose places and formats are settled.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +46,7 @@ pub(crate) fn plan(request: Request) -> Result<Vec<Planned>, Fault> {
     let mut taken = BTreeMap::new();
     let (mut reads_standard, mut writes_standard) = (false, false);
     let mut read = BTreeMap::new();
+    let mut told = 0_usize;
     for (number, job) in request.jobs.into_iter().enumerate() {
         let job = settle(job)?;
         if let Place::File(path) = &job.input {
@@ -56,6 +62,14 @@ pub(crate) fn plan(request: Request) -> Result<Vec<Planned>, Fault> {
         }
         if job.input == Place::Standard && std::mem::replace(&mut reads_standard, true) {
             return Err(Fault::new(Code::InvalidRequest, "standard input can be read only once"));
+        }
+        // A message may name either once more.
+        told = [&job.input, &job.output]
+            .into_iter()
+            .fold(told, |all, place| all.saturating_add(told_length(place).saturating_mul(2)));
+        if told > LONGEST_NAMES {
+            let message = "the names of all the files are too long for one answer: send fewer";
+            return Err(Fault::new(Code::InvalidRequest, message));
         }
         planned.push(job);
     }
@@ -144,14 +158,27 @@ fn settle(job: Job) -> Result<Planned, Fault> {
     Ok(Planned { input, output, settings, is_named_tga, folder: made })
 }
 
-/// One name for each file, however it is spelled: by its folder's true place, and where a link of that
-/// name leads. What cannot be looked up keeps its spelling, and is told of when it is opened.
+/// One name for each file, however it is spelled: by the true place of the nearest folder that is there,
+/// and where a link of that name leads. Folders that are still to be made hold no links, so that `..`
+/// after one only takes it back.
 fn true_name(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_absent| {
-        let folder = path.parent().filter(|own| !own.as_os_str().is_empty());
-        let folder = fs::canonicalize(folder.unwrap_or(Path::new("."))).ok();
-        folder.zip(path.file_name()).map_or_else(|| path.to_owned(), |(own, name)| own.join(name))
-    })
+    let is_there = |own: &&Path| own.as_os_str().is_empty() || fs::symlink_metadata(own).is_ok();
+    let found = path.ancestors().find(is_there).unwrap_or(Path::new(""));
+    let start = if found.as_os_str().is_empty() { Path::new(".") } else { found };
+    let mut name = fs::canonicalize(start).unwrap_or_else(|_lost| found.to_owned());
+    for part in path.strip_prefix(found).unwrap_or(path).components() {
+        match part {
+            Component::Normal(part) => name.push(part),
+            Component::ParentDir => drop(name.pop()),
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    name
+}
+
+/// The length of a place's name in the answer, with what has to be escaped.
+fn told_length(place: &Place) -> usize {
+    Value::from(shown(place)).to_string().len()
 }
 
 /// Converts all of them, some at once, and hands each to `done` with its place among them as it is over.

@@ -145,8 +145,8 @@ fn is_icon(data: &[u8]) -> bool {
     let Some(count) = data.get(4..).and_then(<[u8]>::first_chunk::<2>) else { return false };
     let Some(place) = data.get(18..).and_then(<[u8]>::first_chunk::<4>) else { return false };
     let list = u32::from(u16::from_le_bytes(*count)).saturating_mul(16).saturating_add(6);
-    // The first picture lies behind the list, which has a 0 in a place of its own.
-    list > 6 && data.get(9) == Some(&0) && u32::from_le_bytes(*place) >= list
+    // The first picture lies behind the list. (A byte that should be 0 is 255 in some programs' icons.)
+    list > 6 && u32::from_le_bytes(*place) >= list
 }
 
 fn is_raw(data: &[u8]) -> bool {

@@ -93,11 +93,13 @@ plant_pages_not_told() { sed -i 's/count: tiff.map_or(1, Tiff::pages),/count: ti
 plant_incomplete_not_told() { sed -i 's/picture.missing.is_damaged || picture.missing.is_limited/picture.missing.is_limited/' "$child"; }
 plant_same_file_twice() { sed -i 's/taken.insert(true_name(path), number)/taken.insert(true_name(path).join(path), number)/' "$parent"; }
 plant_killed_not_told() { sed -i 's/_ => failed(ended(status)),/_ => failed(Fault::new(Code::Corrupt, ended(status).message)),/' "$parent"; }
-plant_private_file_shown() { sed -i 's/^        file.set_permissions(old.permissions).map_err(wrong)?;/        drop(old.permissions);/' "$parent"; }
+plant_private_file_shown() { sed -i 's/^        file.set_permissions(old.permissions).map_err(wrong)?;/        if old.permissions.readonly() {\n            return Err(exists(path));\n        }/' "$parent"; }
 plant_device_replaced() { sed -i 's/if !about.is_file() {/if about.is_dir() {/' "$parent"; }
 plant_raises_limits() { sed -i 's/most.min(old.current).min(old.most)/most.max(old.current.min(1)).max(old.most.min(1))/' "$confine"; }
 plant_lasts_for_ever() { sed -i 's/alarm(limits.lasting);/alarm(limits.lasting.saturating_mul(1024));/' "$confine"; }
-plant_shared_defaults_unbounded() { sed -i 's/path.len() > LONGEST_PATH/path.len() > MOST_JOBS/' crates/convert/src/request.rs; }
+plant_shared_defaults_unbounded() { sed -i 's/path.len() > LONGEST_PATH/path.len().min(9) > LONGEST_PATH/' crates/convert/src/request.rs; }
 plant_density_not_turned() { sed -i 's/if picture.orientation > 4 {/if picture.orientation > 8 {/' "$child"; }
 plant_odd_facts() { sed -i 's/\[_, _, 0, 0 | 1\]/[_, _, _, 0 | 1]/' crates/convert/src/notes.rs; }
 plant_read_while_written() { sed -i 's/readers.iter().any(|own| own != number)/readers.iter().all(|own| own == number)/' "$parent"; }
+plant_new_folder_twice() { sed -i 's/Component::ParentDir => drop(name.pop()),/Component::ParentDir => name.push(".."),/' "$parent"; }
+plant_answer_unbounded() { sed -i 's/told_length(place).saturating_mul(2)/told_length(place).min(1)/' "$parent"; }
