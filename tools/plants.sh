@@ -121,6 +121,6 @@ plant_sync_forgotten() { sed -i 's/^    .*file.sync_all().*;$/    #[cfg(test)]\n
 plant_rename_failure_not_told() { sed -i 's/^        fs::rename(&own, path).map_err(wrong)?;/        drop(fs::rename(\&own, path));/' crates/convert/src/parent.rs; }
 plant_placeholder_first() { sed -i 's/^    match rename_new(&own, path) {/    drop(OpenOptions::new().write(true).create_new(true).open(path).map_err(wrong)?);\n    match fs::rename(\&own, path) {/; /^use para_confine::rename_new;/d' crates/convert/src/parent.rs; }
 plant_failed_sync_not_told() { sed -i 's/^    file.sync_all().map_err(wrong)?;$/    drop(file.sync_all());/' crates/convert/src/parent.rs; }
-plant_lost_permissions_not_told() { sed -i 's/^        file.set_permissions(old.permissions).map_err(wrong)?;$/        drop(file.set_permissions(old.permissions));/' crates/convert/src/parent.rs; }
+plant_lost_permissions_not_told() { sed -i 's/^        \(file\..*old\.permissions.*\)\.map_err(wrong)?;$/        drop(\1);/' crates/convert/src/parent.rs; }
 plant_confined_in_part() { sed -i 's/^    limit("no image of a crash", RLIMIT_CORE, 0)?;$/    drop(limit("no image of a crash", RLIMIT_CORE, 0));/' crates/confine/src/lib.rs; }
 plant_failed_read_is_the_end() { sed -i 's/^            .map_err(|error| Fault::new(Code::InputUnreadable, error.to_string()))?;$/            .unwrap_or(0);/' crates/convert/src/child.rs; }
