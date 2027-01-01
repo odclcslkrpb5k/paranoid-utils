@@ -21,10 +21,10 @@ x-tools: &tools
     - .:/work
 
 services:
-  # Downloads what Cargo.lock names, so that the gate needs no network.
+  # Downloads what both lockfiles name, so that nothing after it needs the network: the gate judges what the fuzz targets use too.
   fetch:
     <<: *tools
-    command: ["cargo", "fetch", "--locked"]
+    command: ["sh", "-c", "cargo fetch --locked && cargo fetch --locked --manifest-path fuzz/Cargo.toml"]
 
   check: &offline
     <<: *tools
@@ -40,23 +40,12 @@ services:
     <<: *offline
     command: ["prove-checks"]
 
-  # Downloads what fuzz/Cargo.lock names.
-  fetch-fuzz: &fuzz
-    <<: *tools
+  fuzz:
+    <<: *offline
     build:
       context: .
       target: fuzz
     image: paranoid-utils-fuzz:local
-    command: ["cargo", "fetch", "--locked", "--manifest-path", "fuzz/Cargo.toml"]
-
-  fuzz:
-    <<: *fuzz
-    depends_on:
-      fetch-fuzz:
-        condition: service_completed_successfully
-    network_mode: none
-    environment:
-      CARGO_NET_OFFLINE: "true"
     entrypoint: ["tools/fuzz"]
     command: ["60"]
 
