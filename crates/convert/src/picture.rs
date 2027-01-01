@@ -1,9 +1,12 @@
 //! A picture between two formats, and what is done to it there.
 
+use std::collections::BTreeSet;
+
 use paranoid_pixels::{Channels, Raster, Size};
 
 use crate::fault::{Code, Fault};
 use crate::format::is_inks;
+use crate::notes::Notes;
 
 /// Why there is not all of a picture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,7 +20,6 @@ pub(crate) struct Missing {
 }
 
 /// What was read, and all that is known of it.
-#[expect(clippy::struct_excessive_bools, reason = "facts that have nothing to do with each other")]
 #[derive(Debug)]
 pub(crate) struct Picture {
     pub(crate) raster: Raster,
@@ -30,9 +32,7 @@ pub(crate) struct Picture {
     pub(crate) is_deeper: bool,
     /// Its colours were made from inks by a rule of thumb.
     pub(crate) is_from_inks: bool,
-    pub(crate) has_profile: bool,
-    pub(crate) has_exif: bool,
-    pub(crate) has_xmp: bool,
+    pub(crate) notes: Notes,
     /// Whether the decoder can tell if there is EXIF or XMP.
     pub(crate) tells_notes: bool,
 }
@@ -46,9 +46,7 @@ impl Picture {
             count: 1,
             is_deeper: false,
             is_from_inks: false,
-            has_profile: false,
-            has_exif: false,
-            has_xmp: false,
+            notes: Notes::default(),
             tells_notes: true,
         }
     }
@@ -101,6 +99,57 @@ pub(crate) fn without_inks(raster: Raster) -> Result<Raster, Fault> {
             samples.extend(inks.iter().map(|ink| scaled(!ink, !black)));
         }
     })
+}
+
+/// Grey as RGB, for a profile that is of RGB.
+pub(crate) fn coloured(raster: Raster) -> Result<Raster, Fault> {
+    let channels = match raster.channels().count() {
+        1 => Channels::RGB,
+        2 => Channels::RGBA,
+        _ => return Ok(raster),
+    };
+    each(&raster, channels, |pixel, samples| {
+        if let [grey, alpha @ ..] = pixel {
+            samples.extend_from_slice(&[*grey; 3]);
+            samples.extend_from_slice(alpha);
+        }
+    })
+}
+
+/// Whether any pixel is neither opaque nor clear.
+pub(crate) fn is_half_transparent(raster: &Raster) -> bool {
+    raster.channels().alpha()
+        && raster
+            .samples()
+            .chunks_exact(raster.channels().count())
+            .any(|pixel| !matches!(pixel.last(), Some(&(0 | u8::MAX))))
+}
+
+/// Whether there are more colours than a GIF has, what is clear being one of them.
+pub(crate) fn is_colourful(raster: &Raster) -> bool {
+    /// A GIF's colours.
+    const MOST: usize = 256;
+    let has_alpha = raster.channels().alpha();
+    let mut colours: BTreeSet<&[u8]> = BTreeSet::new();
+    let mut last: &[u8] = &[];
+    for pixel in raster.samples().chunks_exact(raster.channels().count()) {
+        // Most pixels are as the one before.
+        if pixel == last {
+            continue;
+        }
+        last = pixel;
+        let colour = match pixel {
+            // Less than half opaque is clear, whatever its colour: paranoid-togif has it so.
+            [_, .., 0..=127] if has_alpha => &[],
+            [colour @ .., _] if has_alpha => colour,
+            colour => colour,
+        };
+        colours.insert(colour);
+        if colours.len() > MOST {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether any pixel lets something through.
@@ -183,7 +232,10 @@ pub(crate) fn upright(raster: Raster, orientation: u8) -> Result<Raster, Fault> 
 mod tests {
     use paranoid_pixels::{Channels, Raster, Size};
 
-    use super::{flattened, is_transparent, upright, without_inks};
+    use super::{
+        coloured, flattened, is_colourful, is_half_transparent, is_transparent, upright,
+        without_inks,
+    };
 
     fn raster(width: u32, height: u32, channels: Channels, samples: &[u8]) -> Raster {
         Raster::new(Size::new(width, height).unwrap(), channels, samples.to_vec()).unwrap()
@@ -241,5 +293,25 @@ mod tests {
             without_inks(inks).unwrap(),
             raster(2, 1, Channels::RGB, &[78, 100, 78, 255, 0, 255])
         );
+    }
+
+    #[test]
+    fn grey_is_given_three_colours() {
+        let grey = raster(2, 1, Channels::new(2, true).unwrap(), &[7, 1, 8, 2]);
+        let wanted = raster(2, 1, Channels::RGBA, &[7, 7, 7, 1, 8, 8, 8, 2]);
+        assert_eq!(coloured(grey).unwrap(), wanted);
+        assert_eq!(coloured(wanted.clone()).unwrap(), wanted);
+    }
+
+    #[test]
+    fn colours_are_counted_as_a_gif_has_them() {
+        let all: Vec<u8> = (0..=255).flat_map(|grey| [grey, 0, 0, 255]).collect();
+        let more = |pixel: [u8; 4]| raster(257, 1, Channels::RGBA, &[&all[..], &pixel].concat());
+        assert!(!is_colourful(&more([9, 0, 0, 128])));
+        assert!(is_colourful(&more([9, 0, 1, 128])));
+        // What is clear takes a place, once.
+        assert!(is_colourful(&more([9, 0, 0, 127])));
+        assert!(!is_half_transparent(&more([1, 2, 3, 0])));
+        assert!(is_half_transparent(&more([1, 2, 3, 254])));
     }
 }

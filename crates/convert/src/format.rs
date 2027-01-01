@@ -47,9 +47,9 @@ const fn written(format: Format, name: &'static str, extensions: &'static [&'sta
 
 /// Every format, once: its name in a request, and the extensions it goes by.
 pub(crate) static FORMATS: [Facts; 21] = [
-    read(Format::Png, "png", &["png", "apng"]),
-    read(Format::Jpeg, "jpeg", &["jpg", "jpeg", "jpe", "jfif"]),
-    read(Format::Gif, "gif", &["gif"]),
+    written(Format::Png, "png", &["png", "apng"]),
+    written(Format::Jpeg, "jpeg", &["jpg", "jpeg", "jpe", "jfif"]),
+    written(Format::Gif, "gif", &["gif"]),
     read(Format::Webp, "webp", &["webp"]),
     read(Format::Avif, "avif", &["avif", "avifs"]),
     read(Format::Heic, "heic", &["heic", "heif", "heics", "hif"]),
@@ -101,7 +101,7 @@ impl Format {
 
     /// Whether a file of this format, which is written, can hold alpha.
     pub(crate) fn holds_alpha(self) -> bool {
-        self == Self::Pam
+        matches!(self, Self::Png | Self::Gif | Self::Pam)
     }
 
     /// The format of `data`, by what it holds. TGA has no mark of its own, and is never found so.

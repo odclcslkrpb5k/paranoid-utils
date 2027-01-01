@@ -15,11 +15,9 @@ They settle conflicts: a check that costs time stays, and a faster way that chan
 
 ## 1. What it stands on
 
-- **Reading is there.** At `9ce692f` paranoid-codecs decodes some 20 picture formats, each with limits on
+- **Reading is there.** paranoid-codecs decodes some 20 picture formats, each with limits on
   size and work.
-- **Writing is not on its `main` yet.** That commit has no encoder. Its notes say PNG, JPEG and GIF encoders
-  are written and wait for its gate. Their API is unseen, so what this plan says of encoder options is
-  provisional.
+- **Writing** PNG, JPEG and GIF is there since `c4a219d`. PNM and PAM are written here.
 - **Most decoders return 8 bits a sample.** PNG keeps the high byte of 16, TIFF and PNM round. So a 16-bit
   PNG converted to PNG loses depth, whatever the encoder can do. AVIF, HEIC, JPEG XL, EXR, HDR and DDS also
   offer `Light`, which holds more.
@@ -45,7 +43,8 @@ para-convert --schema                             # JSON Schema of request and a
 | `-o`, `--output` | `output` | a file, a folder (exists, or ends in `/`), or `-` |
 | `-t`, `--to` | `to` | format to write; default from the output's extension |
 | `--from` | `from` | format to read; default from content. TGA has no signature: extension or this |
-| `-q`, `--quality` | `quality` | 1 to 100, for formats that have it. Comes with the first of them |
+| `-q`, `--quality` | `quality` | of a JPEG, 1 to 100; default 90 |
+| `--chroma` | `chroma` | colours of a JPEG: `full` (default) or `half` as fine, which is smaller and blurs coloured text |
 | `--background` | `background` | `#rrggbb` behind transparency where the target has none; default white |
 | `--frame` | `frame` | which frame of an animation or picture of an icon, from 1; default the first, with a warning if there are more |
 | `--strip` | `strip` | leave out EXIF and XMP (place, camera); the colour profile stays |
@@ -164,6 +163,8 @@ Files:
 
 A damaged file is the exception, since what is missing cannot be got by asking again with another option.
 
+That a JPEG is not the original to the last bit is not warned of: whoever asks for one knows.
+
 Kept wherever the target can: profile, EXIF, XMP, density. EXIF orientation is applied to the pixels, and the
 copied tag set to 1, so no viewer turns the picture twice. **EXIF is kept by default, place included**
 (owner, 2027-01-01); `--strip` removes it.
@@ -223,8 +224,7 @@ replaced; written beside, then renamed. Two differences:
 1. **Ground.** Done: workspace, gate, CI, `json`, `confine`.
 2. **Everything but encoding.** Done but for what is listed below. PNM and PAM are written, a few words and the samples as
    they are, so that the whole way can be used and tested.
-3. **Encoding and first release.** PNG, JPEG, GIF once they are on paranoid-codecs' `main`, and `--quality` with them. Installer,
-   release.
+3. **Encoding and first release.** Encoding is done: PNG, JPEG, GIF. To do: installer, release.
 4. **Accuracy.** Colour profiles, and samples of more than 8 bits where the decoder gives them.
 5. **Animations**, then resizing.
 

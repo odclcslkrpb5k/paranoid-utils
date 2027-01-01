@@ -11,6 +11,8 @@ use crate::format::Format;
 pub(crate) enum Key {
     To,
     From,
+    Quality,
+    Chroma,
     Background,
     Frame,
     Strip,
@@ -31,6 +33,8 @@ pub(crate) enum Kind {
     Count(u64),
     /// `#rrggbb`.
     Colour,
+    /// One of these.
+    Word(&'static [&'static str]),
 }
 
 pub(crate) struct Choice {
@@ -57,7 +61,7 @@ const fn choice(
 }
 
 /// Every option, in the order the help has them.
-pub(crate) static CHOICES: [Choice; 10] = [
+pub(crate) static CHOICES: [Choice; 12] = [
     choice(
         Key::To,
         "to",
@@ -71,6 +75,20 @@ pub(crate) static CHOICES: [Choice; 10] = [
         None,
         Kind::Format,
         "format to read (default: from what the file holds)",
+    ),
+    choice(
+        Key::Quality,
+        "quality",
+        Some('q'),
+        Kind::Count(100),
+        "of a JPEG: higher is nearer to the original, and larger (default: 90)",
+    ),
+    choice(
+        Key::Chroma,
+        "chroma",
+        None,
+        Kind::Word(&CHROMAS),
+        "colours of a JPEG: full, or half as fine, which is smaller and blurs text (default: full)",
     ),
     choice(
         Key::Background,
@@ -106,11 +124,23 @@ pub(crate) static CHOICES: [Choice; 10] = [
     ),
 ];
 
+/// How fine a JPEG's colours are, beside its light and dark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Chroma {
+    Full,
+    Half,
+}
+
+/// The words for [`Chroma`].
+const CHROMAS: [&str; 2] = ["full", "half"];
+
 /// What was chosen. An option not named is `None`, so that a job can be told from its defaults.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub(crate) to: Option<Format>,
     pub(crate) from: Option<Format>,
+    pub(crate) quality: Option<u8>,
+    pub(crate) chroma: Option<Chroma>,
     pub(crate) background: Option<[u8; 3]>,
     pub(crate) frame: Option<u32>,
     pub(crate) strip: Option<bool>,
@@ -126,7 +156,26 @@ const USUAL_PIXELS: u64 = 200_000_000;
 /// The decoders' work for one file: some 70 seconds. The largest pictures allowed take a few.
 const MOST_WORK: u64 = 1 << 36;
 
+/// A JPEG's quality if nobody says: what is lost is hard to see even beside the original.
+const USUAL_QUALITY: u8 = 90;
+
 impl Settings {
+    /// An option that was chosen and that a file in the format to be written has no use for.
+    pub(crate) fn useless(&self) -> Option<&'static str> {
+        let to = self.to?;
+        let is_jpeg = to == Format::Jpeg;
+        let all = [
+            ("quality", !is_jpeg && self.quality.is_some()),
+            ("chroma", !is_jpeg && self.chroma.is_some()),
+            ("background", to.holds_alpha() && self.background.is_some()),
+        ];
+        all.into_iter().find(|(_, is_useless)| *is_useless).map(|(name, _)| name)
+    }
+
+    pub(crate) fn quality(&self) -> u8 {
+        self.quality.unwrap_or(USUAL_QUALITY)
+    }
+
     pub(crate) fn limits(&self) -> Limits {
         Limits { pixels: self.max_pixels.unwrap_or(USUAL_PIXELS), work: MOST_WORK }
     }
@@ -137,6 +186,17 @@ impl Settings {
         match (choice.key, value) {
             (Key::To, Value::String(name)) => self.to = Some(named(name)?),
             (Key::From, Value::String(name)) => self.from = Some(named(name)?),
+            (Key::Quality, Value::Number(_)) => {
+                let count = count(choice.kind, value).ok_or_else(wanted)?;
+                self.quality = Some(u8::try_from(count).map_err(|_too_large| wanted())?);
+            }
+            (Key::Chroma, Value::String(word)) => {
+                self.chroma = Some(match word.as_str() {
+                    "full" => Chroma::Full,
+                    "half" => Chroma::Half,
+                    _ => return Err(wanted()),
+                });
+            }
             (Key::Background, Value::String(text)) => {
                 self.background = Some(colour(text).ok_or_else(wanted)?);
             }
@@ -163,6 +223,11 @@ impl Settings {
         match key {
             Key::To => format(self.to),
             Key::From => format(self.from),
+            Key::Quality => self.quality.map(|own| u32::from(own).into()),
+            Key::Chroma => self.chroma.map(|own| match own {
+                Chroma::Full => "full".into(),
+                Chroma::Half => "half".into(),
+            }),
             Key::Background => {
                 self.background.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}").into())
             }
@@ -211,6 +276,7 @@ fn described(kind: Kind) -> String {
         Kind::Format => "the name of a format".to_owned(),
         Kind::Count(most) => format!("a whole number from 1 to {most}"),
         Kind::Colour => "a colour such as #ffffff".to_owned(),
+        Kind::Word(words) => words.join(" or "),
     }
 }
 
@@ -228,7 +294,7 @@ impl Choice {
                 .ok()
                 .filter(|value| matches!(value, Value::Number(_)))
                 .unwrap_or_else(|| text.into()),
-            Kind::Flag | Kind::Format | Kind::Colour => text.into(),
+            Kind::Flag | Kind::Format | Kind::Colour | Kind::Word(_) => text.into(),
         }
     }
 
@@ -240,6 +306,7 @@ impl Choice {
             Kind::Format => " FORMAT",
             Kind::Count(_) => " N",
             Kind::Colour => " COLOUR",
+            Kind::Word(_) => " WORD",
         };
         format!("  {short}{:<22} {}", format!("{}{value}", self.long()), self.help)
     }
@@ -248,6 +315,10 @@ impl Choice {
         let kind = match self.kind {
             Kind::Flag => Object::new().with("type", "boolean"),
             Kind::Format => Object::new().with("type", "string"),
+            Kind::Word(words) => {
+                let words = words.iter().map(|word| Value::from(*word));
+                Object::new().with("type", "string").with("enum", words.collect::<Vec<_>>())
+            }
             Kind::Count(most) => {
                 Object::new().with("type", "integer").with("minimum", 1_u32).with("maximum", most)
             }
@@ -280,7 +351,8 @@ mod tests {
             let json = match choice.name {
                 "to" | "from" => "\"pam\"",
                 "background" => "\"#0a1Bff\"",
-                "frame" | "max_pixels" => "7",
+                "chroma" => "\"half\"",
+                "frame" | "max_pixels" | "quality" => "7",
                 _ => "true",
             };
             let given = set(choice.name, json).unwrap().to_json().to_string();
@@ -293,6 +365,9 @@ mod tests {
         for (name, json) in [
             ("to", "\"nonsense\""),
             ("to", "1"),
+            ("quality", "0"),
+            ("quality", "101"),
+            ("chroma", "\"quarter\""),
             ("frame", "0"),
             ("frame", "4294967296"),
             ("frame", "1.0"),

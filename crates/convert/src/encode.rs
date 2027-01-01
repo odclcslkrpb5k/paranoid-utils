@@ -1,15 +1,19 @@
-//! A picture to bytes. The two formats here are a few words and then the samples as they are; whatever
-//! has to be worked out is for paranoid-codecs.
+//! A picture to bytes. PNM and PAM are a few words and then the samples as they are, and are made here;
+//! whatever has to be worked out is for paranoid-codecs.
+
+use std::borrow::Cow;
 
 use paranoid_pixels::{Channels, Raster};
 
 use crate::fault::{Code, Fault};
 use crate::format::Format;
+use crate::notes::Notes;
+use crate::options::{Chroma, Settings};
 
 /// A file in two pieces, so that the samples are not copied.
 pub(crate) struct Encoded<'a> {
     pub(crate) head: String,
-    pub(crate) body: &'a [u8],
+    pub(crate) body: Cow<'a, [u8]>,
 }
 
 impl Encoded<'_> {
@@ -18,8 +22,113 @@ impl Encoded<'_> {
     }
 }
 
+/// `notes` are those that go along: [`Notes::fitted`].
+pub(crate) fn encode<'a>(
+    raster: &'a Raster,
+    to: Format,
+    notes: &Notes,
+    settings: &Settings,
+) -> Result<Encoded<'a>, Fault> {
+    let file = if to == Format::Png {
+        png(raster, notes)?
+    } else if to == Format::Jpeg {
+        jpeg(raster, notes, settings)?
+    } else if to == Format::Gif {
+        gif(raster)?
+    } else {
+        return plain(raster, to);
+    };
+    Ok(Encoded { head: String::new(), body: file.into() })
+}
+
+/// The encoders' errors. Only a size can be the picture's fault; the rest would be ours.
+macro_rules! fault {
+    ($codec:ident) => {
+        |error: $codec::Error| {
+            let code = if matches!(error, $codec::Error::BadSize) {
+                Code::TooLarge
+            } else if matches!(error, $codec::Error::AllocationFailed) {
+                Code::OutOfMemory
+            } else {
+                Code::ConverterCrashed
+            };
+            Fault::new(code, error.to_string())
+        }
+    };
+}
+
+fn count(raster: &Raster) -> u8 {
+    u8::try_from(raster.channels().count()).unwrap_or(u8::MAX)
+}
+
+/// XMP as text, which is all that [`Notes::fitted`] lets through.
+fn text(xmp: Option<&[u8]>) -> Option<&str> {
+    xmp.and_then(|xmp| std::str::from_utf8(xmp).ok())
+}
+
+fn png(raster: &Raster, notes: &Notes) -> Result<Vec<u8>, Fault> {
+    use paranoid_topng::{Effort, Facts, Picture, Samples, encode};
+    let picture = Picture {
+        width: raster.size().width(),
+        height: raster.size().height(),
+        channels: count(raster),
+        samples: Samples::Eight(raster.samples()),
+    };
+    let facts = Facts {
+        cicp: notes.cicp,
+        icc: notes.icc.as_deref(),
+        srgb: notes.srgb,
+        gamma: notes.gamma,
+        chromaticities: notes.chromaticities,
+        density: notes.density.map(|(across, down)| (across, down, true)),
+        exif: notes.exif.as_deref(),
+        xmp: text(notes.xmp.as_deref()),
+        ..Facts::default()
+    };
+    encode(&picture, &facts, Effort::Normal).map_err(fault!(paranoid_topng))
+}
+
+fn jpeg(raster: &Raster, notes: &Notes, settings: &Settings) -> Result<Vec<u8>, Fault> {
+    use paranoid_tojpeg::{Colours, Facts, Picture, Ways, encode};
+    let picture = Picture {
+        width: raster.size().width(),
+        height: raster.size().height(),
+        channels: count(raster),
+        samples: raster.samples(),
+    };
+    let colours = match settings.chroma {
+        None | Some(Chroma::Full) => Colours::Full,
+        Some(Chroma::Half) => Colours::Half,
+    };
+    let ways = Ways { quality: settings.quality(), colours, ..Ways::default() };
+    // To the nearest, for each inch of 0.0254 metres.
+    let an_inch = |own: u32| {
+        let own = u64::from(own).saturating_mul(254).saturating_add(5_000) / 10_000;
+        u16::try_from(own).ok().filter(|own| *own > 0)
+    };
+    let density = notes.density.and_then(|(x, y)| an_inch(x).zip(an_inch(y)));
+    let facts = Facts {
+        icc: notes.icc.as_deref(),
+        exif: notes.exif.as_deref(),
+        xmp: text(notes.xmp.as_deref()),
+        density,
+    };
+    encode(&picture, &ways, &facts).map_err(fault!(paranoid_tojpeg))
+}
+
+fn gif(raster: &Raster) -> Result<Vec<u8>, Fault> {
+    use paranoid_togif::{Picture, Ways, encode};
+    let picture = Picture {
+        width: raster.size().width(),
+        height: raster.size().height(),
+        channels: count(raster),
+        samples: raster.samples(),
+    };
+    encode(&picture, Ways::default()).map_err(fault!(paranoid_togif))
+}
+
 /// PNM has grey and RGB, PAM these with alpha too (Netpbm's `pgm(5)`, `ppm(5)` and `pam(5)`).
-pub(crate) fn encode(raster: &Raster, to: Format) -> Result<Encoded<'_>, Fault> {
+fn plain(raster: &Raster, to: Format) -> Result<Encoded<'_>, Fault> {
     let (size, channels) = (raster.size(), raster.channels());
     let (width, height) = (size.width(), size.height());
     let grey_alpha = Channels::new(2, true);
@@ -42,7 +151,7 @@ pub(crate) fn encode(raster: &Raster, to: Format) -> Result<Encoded<'_>, Fault> 
     } else {
         return Err(cannot(to));
     };
-    Ok(Encoded { head, body: raster.samples() })
+    Ok(Encoded { head, body: raster.samples().into() })
 }
 
 fn cannot(to: Format) -> Fault {

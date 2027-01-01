@@ -72,3 +72,11 @@ plant_damage_forgotten() { sed -i 's/^        is_whole \&= layer.is_whole;/     
 plant_damage_passed_over() { sed -i 's/^    if picture.missing.is_damaged {/    if picture.missing.is_damaged \&\& picture.count > 1 {/' "$child"; }
 plant_wrong_order() { sed -i 's/^            tell(number, convert(job));/            tell(jobs.len().saturating_sub(number).saturating_sub(1), convert(job));/' "$parent"; }
 plant_terminal_obeyed() { sed -i 's/if c.is_control() { char::REPLACEMENT_CHARACTER }/if c == char::MAX { char::REPLACEMENT_CHARACTER }/' "$program"; }
+
+encode=crates/convert/src/encode.rs
+
+plant_turned_twice() { sed -i 's/if is_little { \[1, 0\] } else { \[0, 1\] }/if is_little { [1, 0] } else { [0, 8] }/' crates/convert/src/notes.rs; }
+plant_metadata_lost() { sed -i '/^fn jpeg(/,/^}/s/exif: notes.exif.as_deref(),/exif: notes.exif.as_deref().filter(|own| own.is_empty()),/' "$encode"; }
+plant_quality_ignored() { sed -i 's/quality: settings.quality(),/quality: settings.quality().max(90),/' "$encode"; }
+plant_chroma_ignored() { sed -i "s/None | Some(Chroma::Full) => Colours::Full,/None | Some(Chroma::Full) => Colours::HalfAcross,/" "$encode"; }
+plant_useless_option_ignored() { sed -i 's/("chroma", !is_jpeg \&\& /("chroma", is_jpeg \&\& /' crates/convert/src/options.rs; }

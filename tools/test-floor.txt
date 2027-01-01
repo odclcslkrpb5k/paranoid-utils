@@ -1,7 +1,7 @@
 para-confine 2
 para-confine::bin/try-confined 0
 para-confine::confined 6
-para-convert::bin/para-convert 20
-para-convert::convert 19
+para-convert::bin/para-convert 25
+para-convert::convert 24
 para-json 0
 para-json::json 13

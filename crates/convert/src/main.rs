@@ -8,6 +8,7 @@ mod decode;
 mod encode;
 mod fault;
 mod format;
+mod notes;
 mod options;
 mod parent;
 mod picture;

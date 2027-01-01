@@ -4,6 +4,7 @@ use paranoid_pixels::{Channels, Raster, Size};
 
 use crate::fault::{Code, Fault};
 use crate::format::Format;
+use crate::notes::{Notes, orientation};
 use crate::picture::{Missing, Picture, room, whole};
 
 /// What one picture may cost.
@@ -158,15 +159,15 @@ fn still(data: &[u8], format: Format, limits: Limits) -> Result<Picture, Fault> 
         Format::Bmp => {
             let info = paranoid_bmp::probe(data, limits!(paranoid_bmp, limits))?;
             let picture: Result<Picture, Fault> = simple!(paranoid_bmp, false);
-            Ok(Picture { has_profile: info.icc.is_some(), ..picture? })
+            Ok(Picture { notes: Notes::of_profile(info.icc), ..picture? })
         }
         Format::Xcf => {
             let own = limits!(paranoid_xcf, limits);
             let info = paranoid_xcf::probe(data, own)?;
             let image = paranoid_xcf::decode(data, own)?;
             let missing = missing!(image.missing);
-            let (is_deeper, has_profile) = (info.depth > 8, info.icc.is_some());
-            Ok(Picture { missing, is_deeper, has_profile, ..Picture::new(image.raster) })
+            let (is_deeper, notes) = (info.depth > 8, Notes::of_profile(info.icc));
+            Ok(Picture { missing, is_deeper, notes, ..Picture::new(image.raster) })
         }
         Format::Png
         | Format::Gif
@@ -175,6 +176,17 @@ fn still(data: &[u8], format: Format, limits: Limits) -> Result<Picture, Fault> 
         | Format::Heic
         | Format::Jxl
         | Format::Ico => decode(data, format, None, limits),
+    }
+}
+
+/// A JPEG's density, in pixels for each metre. Without a unit it is none.
+fn per_metre(x: u32, y: u32, unit: u8) -> Option<(u32, u32)> {
+    // To the nearest: an inch is 0.0254 metres.
+    let inches = |own: u32| own.saturating_mul(10_000).saturating_add(127) / 254;
+    match unit {
+        1 => Some((inches(x), inches(y))),
+        2 => Some((x.saturating_mul(100), y.saturating_mul(100))),
+        _ => None,
     }
 }
 
@@ -188,9 +200,13 @@ fn jpeg(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
     Ok(Picture {
         orientation,
         missing: cut(image.complete),
-        has_profile: info.icc.is_some(),
-        has_exif: info.exif.is_some(),
-        has_xmp: info.xmp.is_some(),
+        notes: Notes {
+            icc: info.icc,
+            exif: info.exif,
+            xmp: info.xmp,
+            density: info.density.and_then(|own| per_metre(own.x.into(), own.y.into(), own.unit)),
+            ..Notes::default()
+        },
         ..Picture::new(image.raster)
     })
 }
@@ -203,8 +219,9 @@ fn tiff(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
         orientation: info.orientation,
         missing: cut(image.complete),
         is_deeper: info.bits > 8,
-        has_profile: info.icc.is_some(),
-        has_xmp: info.xmp.is_some(),
+        notes: Notes { icc: info.icc, xmp: info.xmp, ..Notes::default() },
+        // It may have EXIF, of which the decoder does not tell.
+        tells_notes: false,
         ..Picture::new(image.raster)
     })
 }
@@ -218,7 +235,7 @@ fn psd(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
         missing: cut(image.complete),
         is_deeper: info.depth > 8,
         is_from_inks: matches!(info.mode, Mode::Cmyk | Mode::Multichannel | Mode::Duotone),
-        has_profile: info.icc.is_some(),
+        notes: Notes::of_profile(info.icc),
         tells_notes: false,
         ..Picture::new(image.raster)
     })
@@ -304,10 +321,18 @@ fn png(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Fault
         missing,
         count,
         is_deeper: info.bit_depth > 8,
-        has_profile: info.icc.is_some(),
-        has_exif: info.exif.is_some(),
-        has_xmp: info.xmp.is_some(),
         orientation: info.exif.as_deref().and_then(orientation).unwrap_or(1),
+        notes: Notes {
+            icc: info.icc,
+            exif: info.exif,
+            xmp: info.xmp,
+            // Its unit is a metre already.
+            density: info.density.filter(|own| own.unit == 1).map(|own| (own.x, own.y)),
+            srgb: info.srgb,
+            gamma: info.gamma,
+            chromaticities: info.chromaticities,
+            cicp: info.cicp,
+        },
         ..Picture::new(raster)
     })
 }
@@ -366,10 +391,8 @@ fn webp(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Faul
     Ok(Picture {
         missing,
         count,
-        has_profile: info.icc.is_some(),
-        has_exif: info.exif.is_some(),
-        has_xmp: info.xmp.is_some(),
         orientation: info.exif.as_deref().and_then(orientation).unwrap_or(1),
+        notes: Notes { icc: info.icc, exif: info.exif, xmp: info.xmp, ..Notes::default() },
         ..Picture::new(raster)
     })
 }
@@ -397,7 +420,7 @@ macro_rules! film {
                 missing: missing!(image.missing),
                 count,
                 is_deeper: info.depth > 8 || info.bright,
-                has_profile: $codec::profile(data, own)?.is_some(),
+                notes: Notes::of_profile($codec::profile(data, own)?.map(Into::into)),
                 tells_notes: false,
                 ..Picture::new(image.raster)
             })
@@ -537,40 +560,11 @@ fn over(own: [u8; 4], below: [u8; 4]) -> [u8; 4] {
     [mix(r, below_r), mix(g, below_g), mix(b, below_b), alpha]
 }
 
-/// The orientation an EXIF block records (tag 0x0112 of its first directory), if it is one there is.
-fn orientation(exif: &[u8]) -> Option<u8> {
-    /// The tag.
-    const ORIENTATION: u16 = 0x0112;
-    /// An entry: its tag, its type, a count, and the value or where it is.
-    const ENTRY: usize = 12;
-    let data = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
-    let is_little = match data.first_chunk::<4>()? {
-        b"II*\0" => true,
-        b"MM\0*" => false,
-        _ => return None,
-    };
-    let short = |at: usize| {
-        let bytes = *data.get(at..)?.first_chunk::<2>()?;
-        Some(if is_little { u16::from_le_bytes(bytes) } else { u16::from_be_bytes(bytes) })
-    };
-    let place = *data.get(4..)?.first_chunk::<4>()?;
-    let place = if is_little { u32::from_le_bytes(place) } else { u32::from_be_bytes(place) };
-    let place = usize::try_from(place).ok()?;
-    let first = place.checked_add(2)?;
-    (0..usize::from(short(place)?)).find_map(|number| {
-        let entry = first.checked_add(number.checked_mul(ENTRY)?)?;
-        if short(entry)? != ORIENTATION || short(entry.checked_add(2)?)? != 3 {
-            return None;
-        }
-        u8::try_from(short(entry.checked_add(8)?)?).ok().filter(|known| (1..=8).contains(known))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use paranoid_pixels::{Channels, Raster, Size};
 
-    use super::{After, Layer, composed, orientation, over, whole_side};
+    use super::{After, Layer, composed, over, whole_side};
     use crate::fault::{Code, Fault};
 
     fn layer(at: (u32, u32), pixel: [u8; 4], width: u32, is_over: bool, after: After) -> Layer {
@@ -640,17 +634,6 @@ mod tests {
         assert_eq!(over([200, 0, 0, 128], [0, 100, 0, 128]), [134, 33, 0, 192]);
         assert_eq!(over([1, 2, 3, 0], RED), RED);
         assert_eq!(over([1, 2, 3, 7], CLEAR), [1, 2, 3, 7]);
-    }
-
-    #[test]
-    fn the_orientation_is_found_in_either_byte_order() {
-        let little = b"II*\0\x08\0\0\0\x02\0\x0f\x01\x02\0\x01\0\0\0\0\0\0\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0";
-        let big = b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x08\0\0";
-        assert_eq!(orientation(little), Some(6));
-        assert_eq!(orientation(big), Some(8));
-        for length in 0..big.len() - 2 {
-            assert_eq!(orientation(&big[..length]), None, "{length}");
-        }
     }
 
     #[test]

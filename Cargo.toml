@@ -13,28 +13,31 @@ publish = false
 [workspace.dependencies]
 para-confine = { path = "crates/confine" }
 para-json = { path = "crates/json" }
-# The family's decoders of pictures, all at one commit.
-paranoid-avif = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-bmp = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-dds = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-exr = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-gif = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-hdr = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-heic = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-ico = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-jpeg = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-jxl = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-pixels = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-png = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-pnm = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-psd = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-qoi = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-raw = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-svg = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-tga = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-tiff = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-webp = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
-paranoid-xcf = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+# The family's decoders and encoders of pictures, all at one commit.
+paranoid-avif = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-bmp = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-dds = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-exr = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-gif = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-hdr = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-heic = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-ico = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-jpeg = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-jxl = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-pixels = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-png = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-pnm = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-psd = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-qoi = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-raw = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-svg = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-tga = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-tiff = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-webp = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-xcf = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-togif = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-tojpeg = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
+paranoid-topng = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f" }
 # Tests only: properties of every parser (TS-16).
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 

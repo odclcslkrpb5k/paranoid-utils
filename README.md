@@ -10,16 +10,16 @@ In this order, they aim to be **bulletproof** (a corrupt or malicious file is ha
 
 | Name | What it does | State |
 | --- | --- | --- |
-| `para-convert` | converts media files from one format to another, from arguments or a JSON request | reads 20 kinds of pictures; writes PNM and PAM so far, as PNG, JPEG and GIF wait for their encoders: [plan](docs/para-convert.md) |
+| `para-convert` | converts media files from one format to another, from arguments or a JSON request | reads 20 kinds of pictures; writes PNG, JPEG, GIF, PNM and PAM: [plan](docs/para-convert.md) |
 
 There is no release to install yet.
 
 ### para-convert
 
 ```sh
-para-convert photo.heic -o photo.ppm           # the format comes from the name
-para-convert *.webp -t pam -o out/             # many files, into a folder
-echo '{"input":"a.psd","output":"a.pam"}' | para-convert
+para-convert photo.heic -o photo.jpg           # the format comes from the name
+para-convert *.webp -t png -o out/             # many files, into a folder
+echo '{"input":"a.psd","output":"a.png"}' | para-convert
 ```
 
 With no file named, it reads a request in JSON from standard input, and then it always answers with one JSON object, whatever it

@@ -82,6 +82,9 @@ fn settle(job: Job) -> Result<Planned, Fault> {
     if !to.is_written() {
         return Err(wrong(format!("{} cannot be written yet; see --formats", to.name())));
     }
+    if let Some(name) = settings.useless() {
+        return Err(wrong(format!("{} has no use for {name}", to.name())));
+    }
     let output = match (output, &input) {
         (output, Place::File(input)) if folder => {
             let extension = to.facts().and_then(|facts| facts.extensions.first().copied());

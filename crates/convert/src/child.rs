@@ -13,8 +13,12 @@ use crate::decode::decode;
 use crate::encode::encode;
 use crate::fault::{Code, Fault};
 use crate::format::{Format, is_inks};
+use crate::notes::Profile;
 use crate::options::{CHOICES, Settings};
-use crate::picture::{Picture, flattened, is_transparent, upright, without_inks};
+use crate::picture::{
+    Picture, coloured, flattened, is_colourful, is_half_transparent, is_transparent, upright,
+    without_inks,
+};
 
 /// The first argument of a program that is to be the confined half.
 pub(crate) const ROLE: &str = "--confined-child";
@@ -35,11 +39,16 @@ pub(crate) struct Report {
 }
 
 /// The codes of warnings. Each is a loss, or a thing the decoder could not do.
-pub(crate) const WARNINGS: [(&str, &str); 9] = [
+pub(crate) const WARNINGS: [(&str, &str); 11] = [
     ("alpha_flattened", "transparency was put on a colour"),
+    ("alpha_reduced", "what was partly transparent is now opaque or clear"),
+    ("colours_reduced", "there were more than 256 colours, and the nearest ones were mixed"),
     ("depth_reduced", "samples finer than 8 bits, or brighter than white, were reduced"),
     ("colours_approximate", "inks were made into colours by a rule of thumb"),
-    ("profile_dropped", "the colour profile is not in the output"),
+    (
+        "profile_dropped",
+        "what the file said of its colours is not in the output, so they may look different",
+    ),
     ("exif_dropped", "EXIF is not in the output"),
     ("xmp_dropped", "XMP is not in the output"),
     (
@@ -113,8 +122,8 @@ const MEMORY: u64 = 1 << 30;
 /// Memory for each pixel allowed, in bytes: two pictures of RGBA at 8 bits while one is made from the
 /// other, and the same again for the 16-bit planes that video-like formats decode into.
 const MEMORY_A_PIXEL: u64 = 16;
-/// Output beside the samples, in bytes.
-const OUTPUT: u64 = 1 << 20;
+/// Output beside the samples, in bytes: profiles and the like, which no sound file has more of.
+const OUTPUT: u64 = 1 << 26;
 /// Output for each pixel, in bytes: RGBA.
 const OUTPUT_A_PIXEL: u64 = 4;
 /// Processor time, in seconds: several times what the work allowed to the decoders takes.
@@ -180,22 +189,48 @@ fn convert(settings: &Settings, report: &mut Report) -> Result<(), Fault> {
     let picture = decode(&data, format, settings.frame, settings.limits())?;
     drop(data);
     check(settings, &picture)?;
-    warn(settings, to, &picture, report);
+    let is_from_inks = picture.is_from_inks || is_inks(picture.raster.channels());
+    report.warn("frames_dropped", picture.count > 1 && settings.frame.is_none());
+    report.warn("left_out", picture.missing.is_left_out);
+    report.warn("depth_reduced", picture.is_deeper);
+    report.warn("colours_approximate", is_from_inks);
+    report.warn("alpha_flattened", !to.holds_alpha() && is_transparent(&picture.raster));
+    report.warn("alpha_reduced", to == Format::Gif && is_half_transparent(&picture.raster));
+    let mut raster = upright(without_inks(picture.raster)?, picture.orientation)?;
+    if !to.holds_alpha() {
+        raster = flattened(raster, settings.background.unwrap_or(WHITE))?;
+    }
+    report.warn("colours_reduced", to == Format::Gif && is_colourful(&raster));
+    let mut notes = picture.notes;
+    if is_from_inks {
+        // It was of the inks, and these are gone.
+        notes.icc = None;
+    }
+    let holds_profile = matches!(to, Format::Png | Format::Jpeg);
+    if holds_profile && notes.profile() == Some(Profile::Rgb) {
+        raster = coloured(raster)?;
+    }
+    if picture.orientation != 1 {
+        notes.set_upright();
+    }
+    let is_stripped = settings.strip == Some(true);
+    let (has_icc, has_exif, has_xmp) =
+        (notes.icc.is_some(), notes.exif.is_some(), notes.xmp.is_some());
+    let is_told_otherwise = to != Format::Png && notes.is_other_than_srgb();
+    let notes = notes.fitted(to, raster.channels(), is_stripped);
+    report.warn("profile_dropped", (has_icc && notes.icc.is_none()) || is_told_otherwise);
+    report.warn("exif_dropped", !is_stripped && has_exif && notes.exif.is_none());
+    report.warn("xmp_dropped", !is_stripped && has_xmp && notes.xmp.is_none());
+    report.warn("notes_unknown", !is_stripped && !picture.tells_notes);
     if let (true, Some((_, message))) = (settings.strict == Some(true), report.warnings.first()) {
         return Err(Fault::new(Code::Loss, message.as_str()));
     }
-    let raster = upright(without_inks(picture.raster)?, picture.orientation)?;
-    let raster = if to.holds_alpha() {
-        raster
-    } else {
-        flattened(raster, settings.background.unwrap_or(WHITE))?
-    };
     report.size = Some((raster.size().width(), raster.size().height()));
-    let encoded = encode(&raster, to)?;
+    let encoded = encode(&raster, to, &notes, settings)?;
     if settings.dry_run != Some(true) {
         let mut out = io::stdout().lock();
         out.write_all(encoded.head.as_bytes())
-            .and_then(|()| out.write_all(encoded.body))
+            .and_then(|()| out.write_all(&encoded.body))
             .and_then(|()| out.flush())
             .map_err(|error| Fault::new(Code::OutputUnwritable, error.to_string()))?;
         report.bytes_out = encoded.length();
@@ -245,21 +280,6 @@ fn check(settings: &Settings, picture: &Picture) -> Result<(), Fault> {
         return Err(Fault::new(Code::TooLarge, message));
     }
     Ok(())
-}
-
-fn warn(settings: &Settings, to: Format, picture: &Picture, report: &mut Report) {
-    let is_kept = settings.strip != Some(true);
-    report.warn("frames_dropped", picture.count > 1 && settings.frame.is_none());
-    report.warn("alpha_flattened", !to.holds_alpha() && is_transparent(&picture.raster));
-    report.warn("depth_reduced", picture.is_deeper);
-    let is_from_inks = picture.is_from_inks || is_inks(picture.raster.channels());
-    report.warn("colours_approximate", is_from_inks);
-    // No format that is written yet holds any of these.
-    report.warn("profile_dropped", picture.has_profile);
-    report.warn("exif_dropped", is_kept && picture.has_exif);
-    report.warn("xmp_dropped", is_kept && picture.has_xmp);
-    report.warn("notes_unknown", is_kept && !picture.tells_notes);
-    report.warn("left_out", picture.missing.is_left_out);
 }
 
 #[cfg(test)]

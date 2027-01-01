@@ -325,6 +325,118 @@ fn a_name_cannot_command_a_terminal() {
     assert_eq!(String::from_utf8(output.stderr).unwrap(), "�[2J�.ppm -> b.pam (2x1)\n");
 }
 
+#[test]
+fn what_loses_nothing_comes_back_as_it_was() {
+    let folder = Folder::new().with("a.ppm", PPM);
+    for (to, warnings) in [("png", "ok"), ("gif", "ok"), ("pnm", "ok")] {
+        let there =
+            format!(r#"{{"input":"a.ppm","output":"b","to":"{to}","force":true,"strict":true}}"#);
+        assert_eq!(codes(&ask(&folder, &there).0), [warnings], "{to}");
+        let back = r#"{"input":"b","output":"c.ppm","force":true}"#;
+        assert_eq!(codes(&ask(&folder, back).0), ["ok"], "{to}");
+        assert_eq!(folder.read("c.ppm"), b"P6\n2 1\n255\n\xff\0\0\x07\x07\x07", "{to}");
+    }
+}
+
+/// A JPEG of the picture with these options, and its samples read back.
+fn as_jpeg(folder: &Folder, options: &str) -> (usize, Vec<u8>) {
+    let request = format!(r#"{{"input":"a.ppm","output":"b.jpg","force":true{options}}}"#);
+    assert_eq!(codes(&ask(folder, &request).0), ["ok"]);
+    let file = folder.read("b.jpg");
+    let image = paranoid_jpeg::decode(
+        &file,
+        paranoid_jpeg::Scale::Full,
+        paranoid_jpeg::Transform::Auto,
+        false,
+        paranoid_jpeg::Limits::default(),
+    );
+    (file.len(), image.unwrap().raster.into_samples())
+}
+
+#[test]
+fn a_jpeg_is_as_near_as_was_asked_for() {
+    // Red and blue in turn: what a JPEG with half its colours cannot hold.
+    let pixels = [[255, 0, 0], [0, 0, 255]].concat().repeat(32 * 32);
+    let folder = Folder::new().with("a.ppm", &[b"P6\n64 32\n255\n", &pixels[..]].concat());
+    let worst =
+        |samples: &[u8]| samples.iter().zip(&pixels).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    let (usual, best) = (as_jpeg(&folder, ""), as_jpeg(&folder, r#","quality":100"#));
+    let (low, half) =
+        (as_jpeg(&folder, r#","quality":10"#), as_jpeg(&folder, r#","chroma":"half""#));
+    assert!(worst(&best.1) <= 4, "{}", worst(&best.1));
+    assert!(worst(&usual.1) <= 40, "{}", worst(&usual.1));
+    assert!(worst(&half.1) > 80, "{}", worst(&half.1));
+    assert!(low.0 < usual.0 && usual.0 < best.0, "{} {} {}", low.0, usual.0, best.0);
+}
+
+/// EXIF that says nothing but that the picture is to be turned a quarter.
+const TURNED: &[u8] = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+/// The same of a picture that is upright.
+const UPRIGHT: &[u8] = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x01\0\0\0\0\0\0\0";
+
+#[test]
+fn what_a_file_tells_goes_along_and_a_turn_is_made_once() {
+    use paranoid_topng::{Effort, Facts, Picture, Samples, encode};
+    let icc = [&[0; 16][..], b"RGB ", &[7; 200]].concat();
+    let facts = Facts {
+        icc: Some(&icc),
+        exif: Some(TURNED),
+        xmp: Some("<x/>"),
+        // 300 to an inch.
+        density: Some((11_811, 11_811, true)),
+        ..Facts::default()
+    };
+    let samples = Samples::Eight(&[255, 0, 0, 0, 0, 255]);
+    let png = encode(&Picture { width: 2, height: 1, channels: 3, samples }, &facts, Effort::Fast);
+    let folder = Folder::new().with("a.png", &png.unwrap());
+    let jobs = r#"{"jobs":[{"input":"a.png","output":"b.png","strict":true},{"input":"a.png","output":"b.jpg","strict":true},
+        {"input":"a.png","output":"c.png","strip":true,"strict":true},{"input":"a.png","output":"b.gif"}]}"#;
+    let wanted = ["ok", "ok", "ok", "ok profile_dropped exif_dropped xmp_dropped"];
+    assert_eq!(codes(&ask(&folder, jobs).0), wanted);
+    let png = |name: &str| {
+        paranoid_png::probe(&folder.read(name), paranoid_png::Limits::default()).unwrap()
+    };
+    let (own, stripped) = (png("b.png"), png("c.png"));
+    assert_eq!((own.width, own.height), (1, 2));
+    assert_eq!((own.icc.as_ref(), own.exif.as_deref()), (Some(&icc), Some(UPRIGHT)));
+    assert_eq!((own.xmp.as_deref(), own.density.unwrap().x), (Some(&b"<x/>"[..]), 11_811));
+    assert_eq!((stripped.icc.as_ref(), stripped.exif, stripped.xmp), (Some(&icc), None, None));
+    let jpeg =
+        paranoid_jpeg::probe(&folder.read("b.jpg"), paranoid_jpeg::Limits::default()).unwrap();
+    assert_eq!((jpeg.width, jpeg.height), (1, 2));
+    assert_eq!((jpeg.icc, jpeg.exif.as_deref()), (Some(icc), Some(UPRIGHT)));
+    assert_eq!((jpeg.xmp.as_deref(), jpeg.density.unwrap().x), (Some(&b"<x/>"[..]), 300));
+}
+
+#[test]
+fn a_gif_says_what_it_cannot_hold() {
+    // 300 colours, one of them half transparent.
+    let pixels: Vec<u8> = (0..300_u16)
+        .flat_map(|own| {
+            let [high, low] = own.to_be_bytes();
+            [low, high, 9, 255]
+        })
+        .collect();
+    let pixels = [&pixels[..299 * 4], &[1, 2, 3, 128]].concat();
+    let head = b"P7\nWIDTH 300\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
+    let folder = Folder::new().with("a.pam", &[head, &pixels[..]].concat());
+    let (answer, _) = ask(&folder, r#"{"input":"a.pam","output":"a.gif"}"#);
+    assert_eq!(codes(&answer), ["ok alpha_reduced colours_reduced"]);
+}
+
+#[test]
+fn an_option_that_the_format_has_no_use_for_is_refused() {
+    let folder = Folder::new().with("a.ppm", PPM);
+    for wrong in [
+        r#""to":"png","quality":9"#,
+        r#""to":"gif","chroma":"full""#,
+        r##""to":"png","background":"#000000""##,
+    ] {
+        let (answer, status) = ask(&folder, &format!(r#"{{"input":"a.ppm",{wrong}}}"#));
+        assert_eq!((refusal(&answer), status), (r#""invalid_request""#.into(), 2), "{wrong}");
+    }
+}
+
 /// How many filters of system calls a process has, as the system says. A container may give it some.
 fn filters(process: &str) -> u32 {
     let status = fs::read_to_string(format!("/proc/{process}/status")).unwrap();
@@ -386,6 +498,8 @@ fn what_it_says_of_itself_is_json_and_names_every_option() {
     for name in [
         "to",
         "from",
+        "quality",
+        "chroma",
         "background",
         "frame",
         "strip",
