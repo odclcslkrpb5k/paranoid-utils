@@ -4,10 +4,14 @@
 //! memory up to a limit, and end. Any other system call kills it. It may have one thread only.
 //!
 //! A few functions of the C library are called here, which the standard library links anyway and has no
-//! safe form of. This is the one crate with `unsafe` in it.
+//! safe form of. This is the one crate with `unsafe` in it, and so [`rename_new`] is here too, which has nothing to do with
+//! the rest.
 #![cfg(target_os = "linux")]
 
 mod filter;
+mod rename;
+
+pub use rename::rename_new;
 
 use std::ffi::{c_int, c_long, c_uint, c_ulong};
 use std::os::fd::BorrowedFd;

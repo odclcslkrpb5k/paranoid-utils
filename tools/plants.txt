@@ -8,6 +8,7 @@ named-in: tests > *.rs
 places: parent_panics > 2
 places: overwrites > 2
 places: turned_the_wrong_way > 2
+places: placeholder_first > 2
 
 unreviewed_tool|tool reviews|docs/tool-reviews.md has no "## 0{40}"
 inexact_pin|structure|not an exact pin: proptest
@@ -100,3 +101,6 @@ font_not_skipped|tests|a_font_too_large_for_the_memory_is_done_without
 folders_seen_forgotten|tests|links_that_go_round_are_followed_once
 style_not_told|tests|a_style_that_is_not_there_is_told
 system_fonts_hidden|tests|what_one_folder_links_to_hides_nothing_of_another
+sync_forgotten|tests|a_new_file
+rename_failure_not_told|tests|a_file_that_is_replaced
+placeholder_first|tests|a_new_file

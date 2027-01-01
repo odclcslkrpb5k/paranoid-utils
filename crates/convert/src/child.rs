@@ -183,7 +183,9 @@ pub(crate) fn run(settings: Option<&OsString>, hint: Option<&OsString>) -> ExitC
             }),
     };
     report.fault = result.err();
-    let is_told = writeln!(io::stderr(), "{}", report.to_json()).is_ok();
+    // In one piece: what is formatted right into it is written character by character.
+    let text = format!("{}\n", report.to_json());
+    let is_told = io::stderr().write_all(text.as_bytes()).is_ok();
     // The system closes it: to do that here is not allowed.
     std::mem::forget(fonts);
     if is_told && report.fault.is_none() { ExitCode::SUCCESS } else { ExitCode::FAILURE }

@@ -151,11 +151,13 @@ Files:
   replaced.
 - Killed from outside, or by Ctrl-C, it leaves a `.para-convert-….tmp` beside the output, which may be deleted.
 - Output goes to a temporary file beside its place, `sync_all`, then into place: `rename` with `--force`, and
-  otherwise `hard_link`, which fails if the name exists (tried: `AlreadyExists`), so there is no moment between
-  looking and writing. Where a file system has no hard links, the output is created with `create_new` and removed on failure.
+  otherwise `renameat2` with `RENAME_NOREPLACE`, which fails if the name exists, so there is no moment between looking and
+  writing. Where a file system lacks that, as NFS does, `hard_link` does the same. Where it lacks both, the output is created empty with
+  `create_new` and then replaced: only there, a kill in that moment leaves an empty file.
 - Converting a file onto itself works with `--force`, by the same route.
 - Only regular files are read by name; a FIFO or device is refused, since opening one can hang.
-- Every system call of the write path is made to fail once in tests (TS-25).
+- Every system call from the first that touches a file is made to fail once in tests, those of the child too, and the program is
+  killed at each (TS-25, `tests/faults.rs`). Calls for memory are left out.
 
 ## 5. What is lost is said
 
@@ -207,7 +209,7 @@ crates/convert   para-convert: options, requests, formats, losses, the two proce
 ```
 
 - The appendix's no-panic lints hold for the whole workspace, and `json` carries the block itself as well. `unsafe` is forbidden
-  everywhere but in `confine`, which calls a few functions of the C library that Rust programs are linked with anyway.
+  everywhere but in `confine`, which also has the one rename that the standard library lacks, and calls a few functions of the C library that Rust programs are linked with anyway.
 - **Dependencies linked in: paranoid-codecs, at one full commit, and nothing else.** No serde, no clap. Tests
   only: `proptest`, as in the whole family.
 - What every CLI utility will share (the option table, answers, safe writing of files) stays in `convert` until a second
@@ -250,7 +252,6 @@ Still missing from step 2:
 
 - **EXIF and XMP of PSD, XCF and raw, and XMP of GIF** cannot be read yet. A warning says so where there seem to be any.
 - **A panic in the child** is caught and told of by the code, and no test makes one.
-- **Failing each system call of the writing of files once** (TS-25).
 - **`font-family="inherit"`** is taken for a font of that name by paranoid-svg, so the usual font is used, with a warning.
 - **Slanting or thickening a font** that has no italic or bold, as browsers do. It is warned of.
 - **Fontconfig's settings** are not read: which fonts stand for `serif` and the like is a list in `fonts.rs`.

@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
+use para_confine::rename_new;
 use para_json::Value;
 
 use crate::child::{NAMED_TGA, ROLE, Report};
@@ -447,10 +448,19 @@ fn publish(
         temporary.0 = None;
         return Ok(());
     }
+    // Three ways to take a name that nobody has, each for file systems without the one before.
+    match rename_new(&own, path) {
+        Ok(()) => {
+            temporary.0 = None;
+            return Ok(());
+        }
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Err(wrong(error)),
+        Err(_) => {}
+    }
     match fs::hard_link(&own, path) {
         Err(error) if error.kind() != ErrorKind::AlreadyExists => {
-            // A file system without links: the name is taken first, which fails if it is there, and the
-            // whole file then put over it.
+            // The name is taken first, which fails if it is there, and the whole file then put over it. Only here
+            // there is a moment with an empty file under that name, should this program be killed in it.
             OpenOptions::new().write(true).create_new(true).open(path).map_err(wrong)?;
             fs::rename(&own, path).map_err(|error| {
                 drop(fs::remove_file(path));

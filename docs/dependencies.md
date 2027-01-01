@@ -19,5 +19,8 @@ user decided that releases have it (2027-01-01), and a second build without it w
 | `proptest` | =1.12.0 | every parser's tests | Property tests (TS-16): makes random input and cuts a failing one down to the smallest. The same pin and features as in the whole paranoid family. Never linked into a program. | A generator of our own has no shrinking, so its failures are hard to read |
 | `libfuzzer-sys` | =0.4.13 | `fuzz/`, a workspace of its own | The binding of `cargo-fuzz`, which the whole family uses (TS-16). It builds libFuzzer, C++ under the NCSA licence, and brings `cc` and `arbitrary`. Never linked into a program. | honggfuzz, AFL: no reason to differ from the family |
 
+`strace` 6.17 (LGPL-2.1-or-later), in the build image, makes one system call after another fail while files are written (TS-25). To do that ourselves
+would take `ptrace`, and so `unsafe` code, to test code that has none. It is not shipped.
+
 Python's `json` module, in the build image, judges our JSON: a second reading of the format that shares no code and no
 author with ours. It is not shipped.

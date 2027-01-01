@@ -833,6 +833,58 @@ fn text_is_drawn_with_the_fonts_that_are_installed() {
     assert_eq!(codes(&answer), ["ok left_out", "ok left_out", "ok left_out", "loss"]);
 }
 
+/// A disk that fills up in the middle: the file may not be longer than some blocks, and what goes beyond is refused like
+/// what goes beyond the disk.
+#[test]
+fn a_file_that_cannot_be_written_to_its_end_is_not_there() {
+    // So mixed that it does not get smaller: some 20 blocks of 512 bytes.
+    let noise = (0..10_000).scan(1_u32, |state, _| {
+        // The constants of Numerical Recipes' generator; its highest bits are its best.
+        *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        Some(state.to_be_bytes()[0])
+    });
+    let input = [&b"P5 100 100 255\n"[..], &noise.collect::<Vec<_>>()].concat();
+    let folder = Folder::new().with("a.pgm", &input);
+    let convert = |blocks: u32| {
+        // Without the signal, the write fails: what the program inherits it keeps.
+        let script = "trap '' XFSZ; ulimit -f \"$1\"; exec \"$0\" --json a.pgm -o a.pgm.png";
+        let output = Command::new("sh")
+            .args(["-c", script, env!("CARGO_BIN_EXE_para-convert"), &blocks.to_string()])
+            .current_dir(&folder.0)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        codes(&answer(&output).0).concat()
+    };
+    for blocks in [0, 1, 2, 7] {
+        assert_eq!(convert(blocks), "output_unwritable", "{blocks}");
+        assert_eq!(folder.names(), ["a.pgm"], "{blocks}");
+    }
+    assert_eq!(convert(100), "ok");
+    assert!(folder.read("a.pgm.png").len() > 8 * 1024);
+}
+
+#[test]
+fn a_full_disk_behind_a_pipe_is_told_of() {
+    let folder = Folder::new().with("a.ppm", b"P3 1 1 255 1 2 3");
+    let full = || fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let convert = |arguments: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_para-convert"))
+            .args(arguments)
+            .current_dir(&folder.0)
+            .stdin(Stdio::null())
+            .stdout(full())
+            .output()
+            .unwrap()
+    };
+    let output = convert(&["a.ppm", "--to", "png", "-o", "-"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("No space left"), "{output:?}");
+    // The answer itself has no room.
+    let output = convert(&["--json", "a.ppm", "-o", "a.png"]);
+    assert!(!output.status.success(), "{output:?}");
+}
+
 /// The child may not even close what it asks on, so whatever goes wrong there must leave it as it is.
 #[test]
 fn a_font_too_large_for_the_memory_is_done_without() {

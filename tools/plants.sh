@@ -117,3 +117,6 @@ plant_folders_seen_forgotten() { sed -i 's/^        let Ok(entries) = fs::read_d
 plant_style_not_told() { sed -i 's/is_exact: is_asked_for && self.has_style(ask)/is_exact: is_asked_for || self.has_style(ask)/' crates/convert/src/fonts.rs; }
 plant_loose_fuzz_pin() { sed -i 's/^libfuzzer-sys = "=/libfuzzer-sys = "/' fuzz/Cargo.toml; }
 plant_system_fonts_hidden() { sed -i 's/folders.iter().flat_map(/folders.iter().take(1).flat_map(/' crates/convert/src/fonts.rs; }
+plant_sync_forgotten() { sed -i '/^    file.sync_all().map_err(wrong)?;$/d' crates/convert/src/parent.rs; }
+plant_rename_failure_not_told() { sed -i 's/^        fs::rename(&own, path).map_err(wrong)?;/        drop(fs::rename(\&own, path));/' crates/convert/src/parent.rs; }
+plant_placeholder_first() { sed -i 's/^    match rename_new(&own, path) {/    drop(OpenOptions::new().write(true).create_new(true).open(path).map_err(wrong)?);\n    match fs::rename(\&own, path) {/; /^use para_confine::rename_new;/d' crates/convert/src/parent.rs; }

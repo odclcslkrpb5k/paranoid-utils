@@ -20,6 +20,16 @@ RUN cd /tmp \
  && tar xzf nextest.tgz -C /usr/local/bin cargo-nextest \
  && rm deny.tgz nextest.tgz
 
+# strace, which makes system calls fail in tests (TS-25). From its source, as Debian's changes with its point releases. The sum is
+# of what was downloaded on 2027-01-01.
+ARG STRACE=6.17 STRACE_SHA256=0a7c7bedc7efc076f3242a0310af2ae63c292a36dd4236f079e88a93e98cb9c0
+RUN cd /tmp \
+ && curl -fsSL -o strace.tar.xz "https://github.com/strace/strace/releases/download/v$STRACE/strace-$STRACE.tar.xz" \
+ && printf '%s\n' "$STRACE_SHA256  strace.tar.xz" | sha256sum -c - \
+ && tar xJf strace.tar.xz && cd "strace-$STRACE" \
+ && ./configure -q --enable-mpers=no --disable-dependency-tracking && make -s -j4 > /dev/null \
+ && install -s src/strace /usr/local/bin/ && cd /tmp && rm -r "strace-$STRACE" strace.tar.xz
+
 # The standard's own tools. Read each before adopting it, and each change before moving the commit:
 # the gate wants the review in docs/tool-reviews.md (AD-7). In a target directory kept from another
 # commit, cargo installs the old binary under the new hash, so none is taken from the environment.
