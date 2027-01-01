@@ -90,13 +90,31 @@ impl Notes {
         }
     }
 
+    /// EXIF from where its TIFF data begins, as each format has words of its own before it. What does not
+    /// begin so is none, and is left out.
+    pub(crate) fn without_name(mut self) -> Self {
+        if let Some(exif) = &mut self.exif
+            && exif.starts_with(NAME)
+        {
+            exif.drain(..NAME.len());
+        }
+        self.exif = self.exif.filter(|exif| Tiff::new(exif).is_some());
+        self
+    }
+
     /// Says that the picture is upright, as it is now, so that no program turns it again.
     pub(crate) fn set_upright(&mut self) {
         if let Some(exif) = &mut self.exif
-            && let Some((place, is_little)) = orientation_place(exif)
-            && let Some(value) = place.checked_add(2).and_then(|end| exif.get_mut(place..end))
+            && let Some(place) = orientation_place(exif)
+            && let Some(start) = place.at.checked_sub(6)
+            && let Some(entry) = place.at.checked_add(2).and_then(|end| exif.get_mut(start..end))
         {
-            value.copy_from_slice(&if is_little { [1, 0] } else { [0, 1] });
+            // Its type, its count and its value, since some programs write it in another type.
+            entry.copy_from_slice(&if place.is_little {
+                [3, 0, 1, 0, 0, 0, 1, 0]
+            } else {
+                [0, 3, 0, 0, 0, 1, 0, 1]
+            });
         }
         if let Some(xmp) = &mut self.xmp {
             set_upright_in_xmp(xmp);
@@ -124,23 +142,33 @@ fn set_upright_in_xmp(xmp: &mut [u8]) {
     }
 }
 
+/// What some files have before the TIFF data.
+const NAME: &[u8] = b"Exif\0\0";
+
 /// The orientation an EXIF block records, if it is one there is.
 pub(crate) fn orientation(exif: &[u8]) -> Option<u8> {
-    let (place, is_little) = orientation_place(exif)?;
-    let value = *exif.get(place..)?.first_chunk::<2>()?;
-    let value = if is_little { u16::from_le_bytes(value) } else { u16::from_be_bytes(value) };
+    let place = orientation_place(exif).filter(|place| place.kind == SHORT)?;
+    let value = *exif.get(place.at..)?.first_chunk::<2>()?;
+    let value = if place.is_little { u16::from_le_bytes(value) } else { u16::from_be_bytes(value) };
     u8::try_from(value).ok().filter(|known| (1..=8).contains(known))
 }
 
-/// Where the orientation's value is, and whether its lower byte comes first.
-fn orientation_place(exif: &[u8]) -> Option<(usize, bool)> {
-    /// What some files have before the TIFF data.
-    const NAME: &[u8] = b"Exif\0\0";
+/// Where EXIF has the orientation.
+struct Place {
+    /// The type of the number.
+    kind: u16,
+    /// Where the value is.
+    at: usize,
+    /// Whether the lower byte comes first.
+    is_little: bool,
+}
+
+fn orientation_place(exif: &[u8]) -> Option<Place> {
     let before = if exif.starts_with(NAME) { NAME.len() } else { 0 };
     let tiff = Tiff::new(exif.get(before..)?)?;
     let (kind, at) = tiff.find(tiff.first()?, ORIENTATION)?;
     tiff.short(at)?;
-    (kind == SHORT).then_some((at.checked_add(before)?, tiff.is_little))
+    Some(Place { kind, at: at.checked_add(before)?, is_little: tiff.is_little })
 }
 
 /// Whether `data` has any of these pieces somewhere.
@@ -181,6 +209,24 @@ mod tests {
             let wanted = br#"<a tiff:Orientation="1"/><tiff:Orientation> 1</tiff:Orientation>"#;
             assert_eq!(notes.xmp.unwrap(), wanted);
         }
+    }
+
+    #[test]
+    fn a_turn_in_a_number_of_32_bits_is_taken_back_too() {
+        let mut long = LITTLE.to_vec();
+        long[24] = 4;
+        assert_eq!(orientation(&long), None);
+        let mut notes = Notes { exif: Some(long), ..Notes::default() };
+        notes.set_upright();
+        assert_eq!(orientation(&notes.exif.unwrap()), Some(1));
+    }
+
+    #[test]
+    fn exif_begins_with_its_tiff_data() {
+        let notes = |exif: &[u8]| Notes { exif: Some(exif.to_vec()), ..Notes::default() };
+        assert_eq!(notes(BIG).without_name(), notes(&BIG[6..]));
+        assert_eq!(notes(LITTLE).without_name(), notes(LITTLE));
+        assert_eq!(notes(b"no TIFF").without_name(), Notes::default());
     }
 
     #[test]

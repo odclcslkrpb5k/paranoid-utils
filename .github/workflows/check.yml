@@ -12,6 +12,12 @@ on:
 permissions:
   contents: read
 
+# A push makes the run of the one before it pointless: the new tree holds both. On main this also keeps an older
+# commit from being released after a newer one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -37,9 +43,10 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    concurrency: release
     permissions:
       contents: write
+    outputs:
+      is_published: ${{ steps.publish.outputs.is_published }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +57,7 @@ jobs:
           docker compose run --build --rm check tools/release "${GITHUB_SHA:0:12}"
           docker compose run --rm check tools/install-test ".cache/release/${GITHUB_SHA:0:12}"
       - name: Publish
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/publish "$GITHUB_SHA"
@@ -57,6 +65,7 @@ jobs:
   # As a user does it, from GitHub.
   installed:
     needs: release
+    if: needs.release.outputs.is_published == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
@@ -64,7 +73,7 @@ jobs:
       - name: Install and convert
         run: |
           curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/install.sh" | bash
-          ~/.local/bin/para-convert --version
+          test "$(~/.local/bin/para-convert --version)" = "para-convert ${GITHUB_SHA:0:12}"
           printf 'P3\n1 1\n255\n1 2 3\n' > a.ppm
           ~/.local/bin/para-convert a.ppm -o a.png
           test -s a.png

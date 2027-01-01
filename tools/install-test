@@ -81,9 +81,22 @@ if grep -F "is not in your PATH" "$work/said"; then fail "it is in the PATH"; fi
 install_it PARA_FROM="$release" PARA_PREFIX="$work/a folder" || fail "can't be installed from a folder"
 [[ -x "$work/a folder/bin/para-convert" ]] || fail "not under PARA_PREFIX"
 
+install_it PARA_ONLY="para-convert  para-convert" || fail "a name given twice fails"
+is_build "$build"
+# What is there under a name like ours is not ours.
+mkdir "$bin/.para-convert.new"
+touch "$bin/.para-convert.new/kept"
+install_it || fail "another's folder is in the way"
+[[ -e $bin/.para-convert.new/kept ]] || fail "another's folder was removed"
+rm -r "$bin/.para-convert.new"
+mkdir -p "$work/taken/bin/para-convert"
+if install_it PARA_PREFIX="$work/taken"; then fail "installed into a folder"; fi
+[[ -z $(ls -A "$work/taken/bin/para-convert") ]] || fail "something was put into the folder"
+
 refuses "must be an absolute path" PARA_PREFIX=here
 refuses "must be a 12-character build hash" PARA_VERSION=main
 refuses "no utility called para-nothing" PARA_ONLY=para-nothing
+refuses "no utility called para*" PARA_ONLY="para*"
 refuses "no utility called third-party-licences.txt" PARA_ONLY=third-party-licences.txt
 refuses "download failed" PARA_VERSION=ffffffffffff
 stand_in aaaaaaaaaaaa "para-convert bbbbbbbbbbbb"

@@ -2,6 +2,8 @@
 
 /// The tag of the orientation, a number of 16 bits.
 pub(crate) const ORIENTATION: u16 = 0x0112;
+/// The tag of the place where EXIF is.
+pub(crate) const EXIF: u16 = 0x8769;
 /// The tag that says what a page is, a number of 32 bits whose lowest bit is a smaller copy of another.
 const KIND: u16 = 0x00FE;
 

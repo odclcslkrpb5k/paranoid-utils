@@ -213,7 +213,9 @@ fn convert(settings: &Settings, is_named_tga: bool, report: &mut Report) -> Resu
     report.warn("left_out", picture.missing.is_left_out);
     report.warn("depth_reduced", picture.is_deeper);
     report.warn("colours_approximate", is_from_inks);
-    let mut notes = picture.notes;
+    let is_any_exif = picture.notes.exif.is_some();
+    let mut notes = picture.notes.without_name();
+    let is_exif_odd = is_any_exif && notes.exif.is_none();
     if is_from_inks {
         // It was of the inks, and these are gone.
         notes.icc = None;
@@ -241,7 +243,8 @@ fn convert(settings: &Settings, is_named_tga: bool, report: &mut Report) -> Resu
     let notes = notes.fitted(to, pixels.channels(), is_stripped);
     let is_told_otherwise = is_other && (to != Format::Png || notes.cicp != cicp);
     report.warn("profile_dropped", (has_icc && notes.icc.is_none()) || is_told_otherwise);
-    report.warn("exif_dropped", !is_stripped && has_exif && notes.exif.is_none());
+    report
+        .warn("exif_dropped", !is_stripped && (is_exif_odd || (has_exif && notes.exif.is_none())));
     report.warn("xmp_dropped", !is_stripped && has_xmp && notes.xmp.is_none());
     report.warn("notes_unknown", !is_stripped && !picture.tells_notes);
     if let (true, Some((_, message))) = (settings.strict == Some(true), report.warnings.first()) {

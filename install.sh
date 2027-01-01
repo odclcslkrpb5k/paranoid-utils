@@ -27,10 +27,13 @@ main() {
     || die "the programs are for Linux on x86_64 only (this is $(uname -s) on $(uname -m))"
   command -v sha256sum >/dev/null || die "sha256sum is required"
 
-  # Not local: it is looked at as the script ends, when main's own variables are gone.
-  made=()
+  # Not local: they are looked at as the script ends, when main's own variables are gone.
+  downloads='' made=()
   # shellcheck disable=SC2317,SC2329 # called by the trap
-  tidy() { ((${#made[@]} == 0)) || rm -rf -- "${made[@]}"; }
+  tidy() {
+    [[ -z $downloads ]] || rm -rf -- "$downloads"
+    ((${#made[@]} == 0)) || rm -f -- "${made[@]}"
+  }
   trap tidy EXIT
 
   local src base=""
@@ -44,7 +47,7 @@ main() {
       base=https://github.com/$repo/releases/latest/download
     fi
     src=$(mktemp -d)
-    made+=("$src")
+    downloads=$src
     fetch() {
       curl -fsSL --proto '=https' --tlsv1.2 -o "$src/$1" "$base/$1" || die "download failed: $base/$1"
     }
@@ -69,9 +72,11 @@ main() {
 
   if [[ -n $only ]]; then
     programs=()
-    for name in $only; do
+    local wanted=()
+    read -ra wanted <<<"${only//$'\n'/ }"
+    for name in "${wanted[@]}"; do
       [[ $listed == *" $name "* && $name == para-* ]] || die "the release has no utility called $name"
-      programs+=("$name")
+      [[ " ${programs[*]:-} " == *" $name "* ]] || programs+=("$name")
     done
   fi
   ((${#programs[@]} > 0)) || die "the release has no utilities"
@@ -82,24 +87,31 @@ main() {
   for name in "${programs[@]}"; do
     [[ -z $base ]] || fetch "$name"
     (cd "$src" && grep -E "^[0-9a-f]{64} [ *]$name\$" SHA256SUMS | sha256sum --quiet --strict -c -) \
-      || die "checksum mismatch: $name"
+      || die "checksum mismatch: $name (if a release came out just now, try again)"
   done
 
   # All of it is written beside its place first and has to run there, and is only then renamed: a full disk
   # or a wrong file leaves what was there, and running programs keep the old files.
-  local bindir=$prefix/bin
+  local bindir=$prefix/bin place places=()
   mkdir -p "$bindir"
   for name in "${programs[@]}"; do
-    made+=("$bindir/.$name.new")
-    cp "$src/$name" "$bindir/.$name.new"
-    chmod 755 "$bindir/.$name.new"
-    said=$("$bindir/.$name.new" --version) || die "$name doesn't run here"
+    # Renaming into a folder would put it inside.
+    [[ ! -d $bindir/$name ]] || die "$bindir/$name is a folder"
+    place=$(mktemp "$bindir/.$name.XXXXXX")
+    made+=("$place")
+    places+=("$place")
+    cp "$src/$name" "$place"
+    chmod 755 "$place"
+    said=$("$place" --version) || die "$name doesn't run here"
     got=${said#"$name "}
     [[ $said == "$name "* && ${build:-$got} == "$got" ]] || die "$name is of another build: $said"
     build=$got
   done
   [[ -z $version || $version == "$build" ]] || die "asked for $version and got $build"
-  for name in "${programs[@]}"; do mv -f "$bindir/.$name.new" "$bindir/$name"; done
+  local i
+  for ((i = 0; i < ${#programs[@]}; i += 1)); do
+    mv -f -- "${places[i]}" "$bindir/${programs[i]}"
+  done
 
   say "installed paranoid-utils $build"
   for name in "${programs[@]}"; do say "  $bindir/$name"; done

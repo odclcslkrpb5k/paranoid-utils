@@ -76,7 +76,7 @@ plant_terminal_obeyed() { sed -i 's/if c.is_control() { char::REPLACEMENT_CHARAC
 
 encode=crates/convert/src/encode.rs
 
-plant_turned_twice() { sed -i 's/if is_little { \[1, 0\] } else { \[0, 1\] }/if is_little { [1, 0] } else { [0, 8] }/' crates/convert/src/notes.rs; }
+plant_turned_twice() { sed -i 's/\[0, 3, 0, 0, 0, 1, 0, 1\]/[0, 3, 0, 0, 0, 1, 0, 8]/' crates/convert/src/notes.rs; }
 plant_metadata_lost() { sed -i '/^fn jpeg(/,/^}/s/exif: notes.exif.as_deref(),/exif: notes.exif.as_deref().filter(|own| own.is_empty()),/' "$encode"; }
 plant_quality_ignored() { sed -i 's/quality: settings.quality(),/quality: settings.quality().max(90),/' "$encode"; }
 plant_chroma_ignored() { sed -i "s/None | Some(Chroma::Full) => Colours::Full,/None | Some(Chroma::Full) => Colours::HalfAcross,/" "$encode"; }
@@ -104,5 +104,6 @@ plant_read_while_written() { sed -i 's/readers.iter().any(|own| own != number)/r
 plant_new_folder_twice() { sed -i 's/Component::ParentDir => drop(name.pop()),/Component::ParentDir => name.push(".."),/' "$parent"; }
 plant_answer_unbounded() { sed -i 's/told_length(place).saturating_mul(2)/told_length(place).min(1)/' "$parent"; }
 plant_depth_lost() { sed -i 's/matches!(self, Self::Png | Self::Pnm | Self::Pam)/matches!(self, Self::Pnm | Self::Pam)/' "$format"; }
-plant_phone_photo_turned_twice() { sed -i 's/if picture.orientation != 1 || picture.is_turned {/if picture.orientation != 1 {/' "$child"; }
-plant_tiff_exif_lost() { sed -i 's/exif: paranoid_tiff::exif(data, own)?,/exif: paranoid_tiff::exif(data, own)?.filter(Vec::is_empty),/' crates/convert/src/decode.rs; }
+plant_phone_photo_turned_twice() { sed -i 's/if picture.orientation != 1 || picture.is_turned {/if picture.orientation != 1 || (picture.is_turned \&\& picture.count == 0) {/' "$child"; }
+plant_tiff_exif_lost() { sed -i 's/^            exif,$/            exif: exif.filter(Vec::is_empty),/' crates/convert/src/decode.rs; }
+plant_damaged_exif_not_told() { sed -i 's/tells_notes: exif.is_some() || !has_exif,/tells_notes: exif.is_some() || has_exif,/' crates/convert/src/decode.rs; }

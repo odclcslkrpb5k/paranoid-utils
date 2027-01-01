@@ -745,6 +745,42 @@ fn what_a_tiff_tells_goes_along() {
     assert!(info.exif.unwrap().windows(entry.len()).any(|own| own == entry));
 }
 
+#[test]
+fn exif_that_is_damaged_is_told_of() {
+    let folder = Folder::new();
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let heic = fs::read(samples.join("turned.heic")).unwrap();
+    // The item's kind is kept, and the data it leads to is no EXIF any more.
+    let tiff = heic.windows(4).rposition(|own| own == b"II*\0" || own == b"MM\0*").unwrap();
+    let mut broken = heic;
+    for byte in broken.iter_mut().skip(tiff).take(4) {
+        *byte = 0;
+    }
+    fs::write(folder.0.join("a"), broken).unwrap();
+    assert_eq!(codes(&ask(&folder, r#"{"input":"a","output":"a.jpg"}"#).0), ["ok exif_dropped"]);
+    // One grey pixel, whose page names a directory of EXIF far behind the end.
+    let mut tiff = b"II*\0\x08\0\0\0\x09\0".to_vec();
+    for (tag, kind, value) in [
+        (256_u16, 3_u16, 1_u32),
+        (257, 3, 1),
+        (258, 3, 8),
+        (259, 3, 1),
+        (262, 3, 1),
+        (273, 4, 0x10),
+        (278, 3, 1),
+        (279, 4, 1),
+        (0x8769, 4, 0xffff),
+    ] {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(1_u32.to_le_bytes());
+        tiff.extend(value.to_le_bytes());
+    }
+    tiff.extend([0; 4]);
+    fs::write(folder.0.join("b"), tiff).unwrap();
+    assert_eq!(codes(&ask(&folder, r#"{"input":"b","output":"b.jpg"}"#).0), ["ok notes_unknown"]);
+}
+
 /// How many filters of system calls a process has, as the system says. A container may give it some.
 fn filters(process: &str) -> u32 {
     let status = fs::read_to_string(format!("/proc/{process}/status")).unwrap();

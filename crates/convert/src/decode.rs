@@ -8,7 +8,7 @@ use crate::fault::{Code, Fault};
 use crate::format::{Format, is_inks};
 use crate::notes::{Notes, has_any, orientation};
 use crate::picture::{Missing, Picture, Pixels, Pixmap, room, whole, with_alpha, without_inks};
-use crate::tiff::Tiff;
+use crate::tiff::{EXIF, Tiff};
 
 /// What one picture may cost.
 #[derive(Clone, Copy, Debug)]
@@ -260,7 +260,11 @@ fn tiff(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
         let (own, is_from_inks) = inks_seen(image.raster, image.alpha.as_deref())?;
         (own.into(), is_from_inks, image.complete)
     };
+    let exif = paranoid_tiff::exif(data, own)?;
+    // A directory of EXIF that is there and damaged the decoder gives as none.
+    let has_exif = tiff.is_some_and(|own| own.first().and_then(|at| own.find(at, EXIF)).is_some());
     Ok(Picture {
+        tells_notes: exif.is_some() || !has_exif,
         is_from_inks,
         orientation: info.orientation,
         missing: cut(is_complete),
@@ -269,7 +273,7 @@ fn tiff(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
         count: tiff.map_or(1, Tiff::pages),
         notes: Notes {
             icc: info.icc,
-            exif: paranoid_tiff::exif(data, own)?,
+            exif,
             xmp: info.xmp,
             density: info.resolution.and_then(page_density),
             ..Notes::default()
@@ -461,7 +465,7 @@ fn webp(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Faul
 
 /// A format whose decoder gives each picture of a film whole.
 macro_rules! film {
-    ($name:ident, $codec:ident, $decode:expr, $is_from_inks:expr) => {
+    ($name:ident, $codec:ident, $decode:expr, $exif:expr, $xmp:expr, $is_from_inks:expr) => {
         fn $name(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Fault> {
             let own = limits!($codec, limits);
             let info = $codec::probe(data, own)?;
@@ -480,6 +484,9 @@ macro_rules! film {
             };
             let notes = $codec::metadata(data, own)?;
             let kept = |own: Option<Cow<'_, [u8]>>| own.map(Cow::into_owned);
+            // What is there and damaged the decoder gives as none.
+            let tells_notes = (notes.exif.is_some() || !has_any(data, $exif))
+                && (notes.xmp.is_some() || !has_any(data, $xmp));
             Ok(Picture {
                 missing: missing!(image.missing),
                 count,
@@ -492,18 +499,26 @@ macro_rules! film {
                     ..Notes::default()
                 },
                 is_turned: true,
+                tells_notes,
                 ..Picture::new(image.raster)
             })
         }
     };
 }
 
-film!(avif, paranoid_avif, paranoid_avif::decode, |_| false);
-film!(heic, paranoid_heic, paranoid_heic::decode, |_| false);
+/// What the list of items of a file like HEIC calls EXIF.
+const EXIF_ITEM: &[&[u8]] = &[b"Exif"];
+/// And XMP.
+const XMP_ITEM: &[&[u8]] = &[b"rdf+xml"];
+
+film!(avif, paranoid_avif, paranoid_avif::decode, EXIF_ITEM, XMP_ITEM, |_| false);
+film!(heic, paranoid_heic, paranoid_heic::decode, EXIF_ITEM, XMP_ITEM, |_| false);
 film!(
     jxl,
     paranoid_jxl,
     |data, own| paranoid_jxl::decode(data, None, own),
+    &[b"Exif"],
+    &[b"xml "],
     |info: &paranoid_jxl::Info| info.inks
 );
 

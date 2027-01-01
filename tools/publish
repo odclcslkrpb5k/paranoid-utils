@@ -19,23 +19,31 @@ if [[ $main != "$commit" ]]; then
   printf 'publish: main is at %s by now: nothing to do\n' "$main"
   exit 0
 fi
-releases=$(gh api "repos/$repo/releases?per_page=100" --jq '.[].tag_name')
-if grep -qxF "$build" <<<"$releases"; then
-  printf 'publish: %s is there already\n' "$build"
-  exit 0
-fi
 files=("$folder"/*)
-gh release create "$build" --repo "$repo" --target "$commit" --latest --title "paranoid-utils $build" \
-  --notes "Built from $commit by GitHub Actions, after every check had passed: statically linked, for Linux on x86_64.
+list=$(gh api "repos/$repo/releases?per_page=100" --jq '.[] | [.id, .draft, .tag_name] | @tsv')
+# What an interrupted run left: a draft, which nobody sees.
+while IFS=$'\t' read -r id is_draft tag; do
+  if [[ $tag == "$build" && $is_draft == true ]]; then
+    printf 'publish: removing an unfinished %s\n' "$build"
+    gh api -X DELETE "repos/$repo/releases/$id"
+  fi
+done <<<"$list"
+if ! grep -qE "^[0-9]+"$'\t'"false"$'\t'"$build\$" <<<"$list"; then
+  gh release create "$build" --repo "$repo" --target "$commit" --latest --title "paranoid-utils $build" \
+    --notes "Built from $commit by GitHub Actions, after every check had passed: statically linked, for Linux on x86_64.
 
 Install or update: \`curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | bash\`" "${files[@]}"
+fi
+# Of one that was there already too: it may have been left without a file.
 there=$(gh release view "$build" --repo "$repo" --json assets --jq '.assets[].name')
 for file in "${files[@]}"; do
   if ! grep -qxF "${file##*/}" <<<"$there"; then
-    printf 'publish: %s is missing in the release\n' "${file##*/}"
+    printf 'publish: %s is missing in the release: delete it on GitHub, and run this again\n' "${file##*/}"
     exit 1
   fi
 done
+# For the job that installs it.
+printf 'is_published=true\n' >> "${GITHUB_OUTPUT:-/dev/null}"
 printf 'published %s\n' "$build"
 exit
 }
