@@ -69,6 +69,32 @@ fn it_cannot_run_for_ever() {
 }
 
 #[test]
+fn it_cannot_last_for_ever() {
+    /// What an alarm that nobody hears ends a process by.
+    const SIGALRM: i32 = 14;
+    let mut process = Command::new(env!("CARGO_BIN_EXE_try-confined"))
+        .arg("wait for ever")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = process.stdin.take();
+    let status = process.wait().unwrap();
+    drop(input);
+    assert_eq!(status.signal(), Some(SIGALRM));
+}
+
+/// A shell with lower limits than ours, which it may not raise again.
+#[test]
+fn lower_limits_that_are_there_stay() {
+    let script = "ulimit -t 1; ulimit -f 100; ulimit -v 90000; exec \"$0\" 'too much memory'";
+    let output = Command::new("sh")
+        .args(["-c", script, env!("CARGO_BIN_EXE_try-confined")])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "50331648 true");
+}
+
+#[test]
 fn it_cannot_fill_the_disk() {
     let path = std::env::temp_dir().join(format!("para-confine-{}", std::process::id()));
     let file = std::fs::File::create(&path).unwrap();

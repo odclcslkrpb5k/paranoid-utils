@@ -47,6 +47,7 @@ confine=crates/confine/src/lib.rs
 filter=crates/confine/src/filter.rs
 
 plant_unsafe_elsewhere() { printf '\n#[expect(unsafe_code, reason = "planted")]\nfn planted() {}\n' >> "$lib"; }
+plant_memory_of_a_file() { sed -i 's/^const OF_NO_FILE: u32 = 0x20;/const OF_NO_FILE: u32 = 0x21;/' "$filter"; }
 plant_memory_run_as_a_program() { sed -i 's/^const RUN: u32 = 4;/const RUN: u32 = 8;/' "$filter"; }
 plant_other_processor() { sed -i 's/code: EQUAL, holds: 1, fails: 0/code: EQUAL, holds: 1, fails: 1/' "$filter"; }
 plant_no_filter() { sed -i 's/    steps.push(answer(KILL));/    steps.push(answer(ALLOW));/' "$filter"; }
@@ -64,7 +65,7 @@ plant_parent_panics() { sed -i 's/^    let at_once = request.at_once;/    assert
 plant_option_ignored() { sed -i 's/Key::Strict => self.strict.map(Value::from)/Key::Strict => self.strict.map(|own| Value::from(!own))/' crates/convert/src/options.rs; }
 plant_report_trusted() { sed -i 's/find(|(own, _)| own == code)/find(|(own, _)| own != code)/' "$child"; }
 # Both guards: the look before the work, and the link that fails if the name is taken by its end.
-plant_overwrites() { sed -i 's/if !is_forced \&\& fs::symlink_metadata(path).is_ok()/if !is_forced \&\& path.as_os_str().is_empty()/; s/^    if is_forced {$/    if is_forced || !path.as_os_str().is_empty() {/' "$parent"; }
+plant_overwrites() { sed -i 's/^        if !is_forced {$/        if !is_forced \&\& path.as_os_str().is_empty() {/; s/^    if is_forced {$/    if is_forced || !path.as_os_str().is_empty() {/' "$parent"; }
 plant_leaves_temporary() { sed -i 's/^            drop(fs::remove_file(path));$/            drop(path);/' "$parent"; }
 plant_waits_for_a_pipe() { sed -i 's/^const OPEN_FLAGS: i32 = 0o4000 | 0o400;/const OPEN_FLAGS: i32 = 0o400;/' "$parent"; }
 plant_turned_the_wrong_way() { sed -i 's/^        6 => (true, false, true),/        6 => (true, true, false),/; s/^        8 => (true, true, false),/        8 => (true, false, true),/' crates/convert/src/picture.rs; }
@@ -84,11 +85,19 @@ plant_useless_option_ignored() { sed -i 's/("chroma", !is_jpeg \&\& /("chroma", 
 format=crates/convert/src/format.rs
 
 plant_two_commits() { sed -i '/^paranoid-avif = /s/rev = "c/rev = "d/' Cargo.toml; }
-plant_tga_as_icon() { sed -i 's/^    list > 6 \&\& .*/    list < u32::MAX || u32::from_le_bytes(*place) >= list/' "$format"; }
+plant_tga_as_icon() { sed -i 's/^    list > 6 \&\& /    list > 0 \&\& /' "$format"; }
 plant_told_format_ignored() { sed -i 's/settings.from.or_else(|| Format::of(&data)).or(by_name)/Format::of(\&data).or(settings.from).or(by_name)/' "$child"; }
 plant_inks_not_told() { sed -i 's/report.warn("colours_approximate", is_from_inks);/report.warn("colours_approximate", picture.is_from_inks);/' "$child"; }
 plant_avif_as_heic() { sed -i 's/if has(&\[b"avif", b"avis"\])/if has(\&[b"avix", b"avis"])/' "$format"; }
 plant_pages_not_told() { sed -i 's/count: tiff.map_or(1, Tiff::pages),/count: tiff.map_or(1, Tiff::pages).min(1),/' crates/convert/src/decode.rs; }
 plant_incomplete_not_told() { sed -i 's/picture.missing.is_damaged || picture.missing.is_limited/picture.missing.is_limited/' "$child"; }
-plant_same_file_twice() { sed -i 's/!taken.insert(true_name(path))/!taken.insert(true_name(path).join(path))/' "$parent"; }
+plant_same_file_twice() { sed -i 's/taken.insert(true_name(path), number)/taken.insert(true_name(path).join(path), number)/' "$parent"; }
 plant_killed_not_told() { sed -i 's/_ => failed(ended(status)),/_ => failed(Fault::new(Code::Corrupt, ended(status).message)),/' "$parent"; }
+plant_private_file_shown() { sed -i 's/^        file.set_permissions(old.permissions).map_err(wrong)?;/        drop(old.permissions);/' "$parent"; }
+plant_device_replaced() { sed -i 's/if !about.is_file() {/if about.is_dir() {/' "$parent"; }
+plant_raises_limits() { sed -i 's/most.min(old.current).min(old.most)/most.max(old.current.min(1)).max(old.most.min(1))/' "$confine"; }
+plant_lasts_for_ever() { sed -i 's/alarm(limits.lasting);/alarm(limits.lasting.saturating_mul(1024));/' "$confine"; }
+plant_shared_defaults_unbounded() { sed -i 's/path.len() > LONGEST_PATH/path.len() > MOST_JOBS/' crates/convert/src/request.rs; }
+plant_density_not_turned() { sed -i 's/if picture.orientation > 4 {/if picture.orientation > 8 {/' "$child"; }
+plant_odd_facts() { sed -i 's/\[_, _, 0, 0 | 1\]/[_, _, _, 0 | 1]/' crates/convert/src/notes.rs; }
+plant_read_while_written() { sed -i 's/readers.iter().any(|own| own != number)/readers.iter().all(|own| own == number)/' "$parent"; }

@@ -3,9 +3,9 @@
 use paranoid_pixels::{Channels, Raster, Size};
 
 use crate::fault::{Code, Fault};
-use crate::format::Format;
+use crate::format::{Format, is_inks};
 use crate::notes::{Notes, has_any, orientation};
-use crate::picture::{Missing, Picture, room, whole};
+use crate::picture::{Missing, Picture, room, whole, with_alpha, without_inks};
 use crate::tiff::{EXIF, Tiff};
 
 /// What one picture may cost.
@@ -237,7 +237,13 @@ fn tiff(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
     let own = limits!(paranoid_tiff, limits);
     let info = paranoid_tiff::probe(data, own)?;
     let image = paranoid_tiff::decode(data, own)?;
+    let is_from_inks = is_inks(image.raster.channels());
+    let raster = match image.alpha {
+        Some(alpha) if is_from_inks => with_alpha(&without_inks(image.raster)?, &alpha)?,
+        _ => image.raster,
+    };
     Ok(Picture {
+        is_from_inks,
         orientation: info.orientation,
         missing: cut(image.complete),
         is_deeper: info.bits > 8,
@@ -251,7 +257,7 @@ fn tiff(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
         // The decoder does not tell of EXIF, which has a directory of its own.
         tells_notes: tiff
             .is_some_and(|own| own.first().and_then(|first| own.find(first, EXIF)).is_none()),
-        ..Picture::new(image.raster)
+        ..Picture::new(raster)
     })
 }
 
@@ -431,7 +437,7 @@ fn webp(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Faul
 
 /// A format whose decoder gives each picture of a film whole.
 macro_rules! film {
-    ($name:ident, $codec:ident, $decode:expr, $marks:expr) => {
+    ($name:ident, $codec:ident, $decode:expr, $marks:expr, $is_from_inks:expr) => {
         fn $name(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Fault> {
             let own = limits!($codec, limits);
             let info = $codec::probe(data, own)?;
@@ -452,6 +458,7 @@ macro_rules! film {
                 missing: missing!(image.missing),
                 count,
                 is_deeper: info.depth > 8 || info.bright,
+                is_from_inks: $is_from_inks(&info),
                 notes: Notes::of_profile($codec::profile(data, own)?.map(Into::into)),
                 tells_notes: !has_any(data, $marks),
                 ..Picture::new(image.raster)
@@ -465,9 +472,15 @@ const ITEMS: &[&[u8]] = &[b"Exif", b"rdf+xml"];
 /// The boxes of JPEG XL that may hold them, the last packed.
 const BOXES: &[&[u8]] = &[b"Exif", b"xml ", b"brob"];
 
-film!(avif, paranoid_avif, paranoid_avif::decode, ITEMS);
-film!(heic, paranoid_heic, paranoid_heic::decode, ITEMS);
-film!(jxl, paranoid_jxl, |data, own| paranoid_jxl::decode(data, None, own), BOXES);
+film!(avif, paranoid_avif, paranoid_avif::decode, ITEMS, |_| false);
+film!(heic, paranoid_heic, paranoid_heic::decode, ITEMS, |_| false);
+film!(
+    jxl,
+    paranoid_jxl,
+    |data, own| paranoid_jxl::decode(data, None, own),
+    BOXES,
+    |info: &paranoid_jxl::Info| info.inks
+);
 
 /// The best picture of an icon, or one by its place in the file.
 fn ico(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Fault> {
@@ -529,20 +542,38 @@ fn composed(
         is_whole &= layer.is_whole;
         let is_last = number == frame;
         let before = if !is_last && layer.after == After::PutBack {
-            let mut copy = room(length)?;
-            copy.extend_from_slice(&canvas);
-            Some(copy)
+            Some(place_of(&canvas, size, &layer)?)
         } else {
             None
         };
         draw(&mut canvas, size, &layer, false);
-        if let Some(before) = before {
-            canvas = before;
+        if let Some(raster) = before {
+            let (at, is_whole, after) = (layer.at, true, After::Stays);
+            draw(&mut canvas, size, &Layer { at, raster, is_whole, is_over: false, after }, false);
         } else if !is_last && layer.after == After::Cleared {
             draw(&mut canvas, size, &layer, true);
         }
     }
     Ok((whole(size, Channels::RGBA, canvas)?, cut(is_whole)))
+}
+
+/// What is on the canvas where a layer is to be. What of it lies outside is clear, and is never drawn.
+fn place_of(canvas: &[u8], size: Size, layer: &Layer) -> Result<Raster, Fault> {
+    let own = layer.raster.size();
+    let length = paranoid_pixels::sample_len(own, Channels::RGBA)
+        .map_err(|error| Fault::new(Code::TooLarge, error.to_string()))?;
+    let mut samples = room(length)?;
+    let bytes = |pixels: u32| usize::try_from(pixels).unwrap_or(usize::MAX).saturating_mul(4);
+    let (stride, left, wide) = (bytes(size.width()), bytes(layer.at.0), bytes(own.width()));
+    let top = usize::try_from(layer.at.1).unwrap_or(usize::MAX);
+    for line in canvas.chunks_exact(stride).skip(top).zip(0..own.height()).map(|(line, _)| line) {
+        let line = line.get(left..).unwrap_or_default();
+        let line = line.get(..wide).unwrap_or(line);
+        samples.extend_from_slice(line);
+        samples.resize(samples.len().saturating_add(wide.saturating_sub(line.len())), 0);
+    }
+    samples.resize(length, 0);
+    whole(own, Channels::RGBA, samples)
 }
 
 /// Draws a layer, or clears its place. What lies outside the canvas is not drawn.

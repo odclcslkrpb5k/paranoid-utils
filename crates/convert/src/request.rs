@@ -51,6 +51,15 @@ pub(crate) enum Asked {
 /// The most files at once: each is a process.
 const MOST_AT_ONCE: u64 = 256;
 
+/// The most files in one request: what each may cost in memory, times this, can be had.
+const MOST_JOBS: usize = 100_000;
+/// The longest path the system takes, in bytes (`PATH_MAX`). A longer one could not be opened.
+const LONGEST_PATH: usize = 4096;
+
+fn too_many() -> String {
+    format!("there can be at most {MOST_JOBS} files in a request")
+}
+
 /// Reads the arguments, without the program's name. Whether `--json` is among them is told even if the
 /// rest is wrong, as the error has to be told in JSON then.
 pub(crate) fn from_arguments(
@@ -68,6 +77,11 @@ fn asked(arguments: Vec<OsString>) -> Result<Asked, String> {
     let mut settings = Settings::default();
     let mut is_bare = true;
     while let Some(argument) = arguments.next() {
+        if argument.to_str().is_none() && argument.as_encoded_bytes().starts_with(b"-") {
+            return Err(
+                "an option is not UTF-8; a file whose name begins with - goes after --".into()
+            );
+        }
         let Some(text) = argument.to_str().filter(|text| text.len() > 1 && text.starts_with('-'))
         else {
             inputs.push(argument);
@@ -128,6 +142,9 @@ fn asked(arguments: Vec<OsString>) -> Result<Asked, String> {
         } else {
             Err("no input is named; - is standard input".to_owned())
         };
+    }
+    if inputs.len() > MOST_JOBS {
+        return Err(too_many());
     }
     let job = |input: OsString| Job {
         input: Place::new(&input),
@@ -192,6 +209,9 @@ fn request(document: &Value) -> Result<Request, String> {
     if items.is_empty() {
         return Err("jobs is empty".to_owned());
     }
+    if items.len() > MOST_JOBS {
+        return Err(too_many());
+    }
     let jobs = items.iter().enumerate().map(|(number, item)| {
         let name = format!("jobs[{number}]");
         let Value::Object(own) = item else { return Err(format!("{name} has to be an object")) };
@@ -218,6 +238,9 @@ fn partial(object: &Object, defaults: Option<&Partial>, name: &str) -> Result<Pa
             }
             ("input" | "output", Value::String(path), None) if path.is_empty() => {
                 return Err(format!("{name}: {key} is empty"));
+            }
+            ("input" | "output", Value::String(path), None) if path.len() > LONGEST_PATH => {
+                return Err(format!("{name}: {key} is longer than any path"));
             }
             ("input", Value::String(path), None) => partial.input = Some(Place::new(path.as_ref())),
             ("output", Value::String(path), None) => {
@@ -345,6 +368,19 @@ mod tests {
         }
         assert_eq!(arguments(&["--json"]), (true, Ok(Asked::Nothing)));
         assert!(!arguments(&["--", "--json"]).0);
+    }
+
+    /// Small to send, and large if each job had its own copy of what all share.
+    #[test]
+    fn a_request_cannot_grow_without_bounds() {
+        let many = |path: usize, jobs: usize| {
+            let (path, jobs) = ("x".repeat(path), vec![r#"{"input":"a"}"#; jobs].join(","));
+            from_json(format!(r#"{{"defaults":{{"output":"{path}"}},"jobs":[{jobs}]}}"#).as_bytes())
+        };
+        assert!(many(4096, 2).is_ok());
+        assert_eq!(many(4097, 2).unwrap_err().code, Code::InvalidRequest);
+        assert!(many(1, 100_000).is_ok());
+        assert_eq!(many(1, 100_001).unwrap_err().code, Code::InvalidRequest);
     }
 
     #[test]

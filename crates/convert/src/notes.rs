@@ -65,6 +65,8 @@ impl Notes {
     pub(crate) fn fitted(self, to: Format, channels: Channels, is_stripped: bool) -> Self {
         /// The longest EXIF and XMP in one segment of a JPEG, 65,535 bytes with its length and a name.
         const LONGEST: (usize, usize) = (65_535 - 2 - 6, 65_535 - 2 - 29);
+        /// The longest profile of a JPEG: 255 segments.
+        const LONGEST_PROFILE: usize = 255 * 65_519;
         let is_png = to == Format::Png;
         if !is_png && to != Format::Jpeg {
             return Self::default();
@@ -73,16 +75,18 @@ impl Notes {
         let is_fitting = self.profile() == Some(wanted);
         let is_long = |own: &Vec<u8>, most: usize| !is_png && own.len() > most;
         Self {
-            icc: self.icc.filter(|_| is_fitting),
+            icc: self.icc.filter(|own| is_fitting && !is_long(own, LONGEST_PROFILE)),
             exif: self.exif.filter(|own| !is_stripped && !is_long(own, LONGEST.0)),
             xmp: self.xmp.filter(|own| {
                 !is_stripped && !is_long(own, LONGEST.1) && std::str::from_utf8(own).is_ok()
             }),
-            density: self.density,
-            srgb: self.srgb.filter(|_| is_png),
+            // A number in a PNG has 31 bits.
+            density: self.density.filter(|(x, y)| x.max(y).leading_zeros() > 0),
+            srgb: self.srgb.filter(|own| is_png && *own < 4),
             gamma: self.gamma.filter(|_| is_png),
             chromaticities: self.chromaticities.filter(|_| is_png),
-            cicp: self.cicp.filter(|_| is_png),
+            // Pixels of RGB have no matrix; the last is a flag.
+            cicp: self.cicp.filter(|own| is_png && matches!(own, [_, _, 0, 0 | 1])),
         }
     }
 
@@ -205,6 +209,25 @@ mod tests {
         assert_eq!(grey.clone().fitted(Format::Png, Channels::GREY, false), grey);
         let inks = Notes { xmp: Some(vec![0xff]), ..Notes::of_profile(profile(b"CMYK")) };
         assert_eq!(inks.fitted(Format::Png, Channels::RGB, false), Notes::default());
+    }
+
+    #[test]
+    fn what_a_png_or_a_jpeg_cannot_say_is_left_out() {
+        for cicp in [[1, 13, 1, 1], [9, 16, 0, 2]] {
+            let odd = Notes {
+                cicp: Some(cicp),
+                srgb: Some(4),
+                density: Some((1, 1 << 31)),
+                ..Notes::default()
+            };
+            assert_eq!(odd.fitted(Format::Png, Channels::RGB, false), Notes::default());
+        }
+        let profile = |length: usize| {
+            let mut icc = vec![0; length];
+            icc[16..20].copy_from_slice(b"RGB ");
+            Notes::of_profile(Some(icc)).fitted(Format::Jpeg, Channels::RGB, false).icc.is_some()
+        };
+        assert_eq!((profile(16_707_345), profile(16_707_346)), (true, false));
     }
 
     #[test]

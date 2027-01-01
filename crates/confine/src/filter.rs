@@ -14,23 +14,21 @@ mod call {
     pub(super) const READ: u32 = 0;
     /// Allowed on standard output and standard error alone.
     pub(super) const WRITE: u32 = 1;
-    /// `mmap`, allowed for memory that is not to be run as a program.
+    /// `mmap`, allowed for new memory that is not to be run as a program. Of a file it would be a way to
+    /// read and write whatever file whoever started this left open.
     pub(super) const MAP: u32 = 9;
     /// What turns the filter on.
     pub(super) const SECCOMP: i64 = 317;
     /// The processor, as the system names it to a filter: `AUDIT_ARCH_X86_64`.
     pub(super) const PROCESSOR: u32 = 0xC000_003E;
     /// Allowed whatever the arguments. None reaches anything that is not the process's own.
-    pub(super) const FREE: [u32; 12] = [
+    pub(super) const FREE: [u32; 9] = [
         // Memory.
         11, // munmap
         12, // brk
         25, // mremap
         28, // madvise
         // The stack that a signal is handled on, which the standard library puts away as it ends.
-        13,  // rt_sigaction
-        14,  // rt_sigprocmask
-        15,  // rt_sigreturn
         131, // sigaltstack
         // Locks of the standard library, and the thread's own number, which a panic asks for.
         202, // futex
@@ -76,6 +74,10 @@ const PROCESSOR: u32 = 4;
 const FIRST: u32 = 16;
 /// Where it has the lower half of the third, which says what mapped memory is for.
 const THIRD: u32 = 32;
+/// Where it has the lower half of the fourth, which says of what kind it is.
+const FOURTH: u32 = 40;
+/// `MAP_ANONYMOUS`: memory of no file.
+const OF_NO_FILE: u32 = 0x20;
 /// `PROT_EXEC`: memory to be run as a program.
 const RUN: u32 = 4;
 /// `SECCOMP_RET_ALLOW`.
@@ -107,8 +109,11 @@ fn steps() -> Vec<Step> {
     for number in call::FREE {
         steps.extend([unless(number, 1), answer(ALLOW)]);
     }
-    let is_run = Step { code: ANY_BIT, holds: 0, fails: 1, value: RUN };
-    steps.extend([unless(call::MAP, 4), load(THIRD), is_run, answer(KILL), answer(ALLOW)]);
+    // To the refusal at the end of the six steps, over the three between.
+    let is_run = Step { code: ANY_BIT, holds: 3, fails: 0, value: RUN };
+    let is_of_no_file = Step { code: ANY_BIT, holds: 0, fails: 1, value: OF_NO_FILE };
+    steps.extend([unless(call::MAP, 6), load(THIRD), is_run, load(FOURTH), is_of_no_file]);
+    steps.extend([answer(ALLOW), answer(KILL)]);
     steps.extend([unless(call::READ, 4), load(FIRST), unless(0, 1), answer(ALLOW), answer(KILL)]);
     steps.extend([unless(call::WRITE, 5), load(FIRST)]);
     steps.extend([unless(1, 1), answer(ALLOW), unless(2, 1), answer(ALLOW)]);
@@ -133,11 +138,13 @@ pub(crate) fn turn_on() -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ALLOW, ANSWER, ANY_BIT, EQUAL, FIRST, KILL, LOAD, NUMBER, PROCESSOR, THIRD};
+    use super::{
+        ALLOW, ANSWER, ANY_BIT, EQUAL, FIRST, FOURTH, KILL, LOAD, NUMBER, PROCESSOR, THIRD,
+    };
     use super::{call, steps};
 
     /// What the filter answers to a call, worked out as the system does.
-    fn answer(processor: u32, number: u32, first: u32, third: u32) -> u32 {
+    fn answer(processor: u32, number: u32, first: u32, third: u32, fourth: u32) -> u32 {
         let (steps, mut at, mut taken) = (steps(), 0, 0);
         loop {
             let step = steps.get(at).expect("a filter that ends without an answer");
@@ -148,6 +155,7 @@ mod tests {
                         PROCESSOR => processor,
                         FIRST => first,
                         THIRD => third,
+                        FOURTH => fourth,
                         place => panic!("nothing is known to be at {place}"),
                     };
                     0
@@ -162,49 +170,39 @@ mod tests {
         }
     }
 
-    /// Every number up to well beyond the last there is, with the first argument and the third each as
-    /// it may be and as it may not.
+    /// Every number up to well beyond the last there is, with each argument that is looked at as it may
+    /// be and as it may not.
     #[test]
     fn only_what_is_listed_is_allowed() {
-        let mut allowed = Vec::new();
         for number in 0..1024 {
             for first in 0..5 {
                 // Read, write, run, and all three.
                 for third in [1, 2, 4, 7] {
-                    match answer(call::PROCESSOR, number, first, third) {
-                        ALLOW => allowed.push((number, first, third)),
-                        other => assert_eq!(other, KILL),
+                    // Shared and private memory of a file, and private memory of none.
+                    for fourth in [1, 2, 0x22] {
+                        let is_allowed = match number {
+                            call::READ => first == 0,
+                            call::WRITE => first == 1 || first == 2,
+                            call::MAP => third <= 2 && fourth == 0x22,
+                            free => call::FREE.contains(&free),
+                        };
+                        let wanted = if is_allowed { ALLOW } else { KILL };
+                        let told = answer(call::PROCESSOR, number, first, third, fourth);
+                        assert_eq!(told, wanted, "{number} {first} {third} {fourth}");
                     }
                 }
             }
         }
-        let mut wanted = Vec::new();
-        for number in 0..1024 {
-            for first in 0..5 {
-                for third in [1, 2, 4, 7] {
-                    let is_allowed = match number {
-                        call::READ => first == 0,
-                        call::WRITE => first == 1 || first == 2,
-                        call::MAP => third == 1 || third == 2,
-                        free => call::FREE.contains(&free),
-                    };
-                    if is_allowed {
-                        wanted.push((number, first, third));
-                    }
-                }
-            }
-        }
-        assert_eq!(allowed, wanted);
     }
 
     #[test]
     fn calls_as_on_another_processor_are_refused() {
         // `AUDIT_ARCH_I386`, whose number 11 runs a program, where ours gives memory back; and x86-64's
         // second set of numbers, x32.
-        assert_eq!(answer(call::PROCESSOR, 11, 0, 0), ALLOW);
-        assert_eq!(answer(0x4000_0003, 11, 0, 0), KILL);
+        assert_eq!(answer(call::PROCESSOR, 11, 0, 0, 0), ALLOW);
+        assert_eq!(answer(0x4000_0003, 11, 0, 0, 0), KILL);
         for number in [0x4000_0000, 0x4000_00E7] {
-            assert_eq!(answer(call::PROCESSOR, number, 0, 0), KILL);
+            assert_eq!(answer(call::PROCESSOR, number, 0, 0, 0), KILL);
         }
     }
 }

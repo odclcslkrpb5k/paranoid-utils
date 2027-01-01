@@ -126,19 +126,26 @@ const MEMORY: u64 = 1 << 30;
 /// Memory for each pixel allowed, in bytes: two pictures of RGBA at 8 bits while one is made from the
 /// other, and the same again for the 16-bit planes that video-like formats decode into.
 const MEMORY_A_PIXEL: u64 = 16;
+/// The same where a GIF is made, whose encoder holds four pictures of RGBA and one of its indices beside ours.
+const MEMORY_A_PIXEL_OF_GIF: u64 = 28;
 /// Output beside the samples, in bytes: profiles and the like, which no sound file has more of.
 const OUTPUT: u64 = 1 << 26;
 /// Output for each pixel, in bytes: RGBA.
 const OUTPUT_A_PIXEL: u64 = 4;
 /// Processor time, in seconds: several times what the work allowed to the decoders takes.
 const SECONDS: u64 = 300;
+/// Time by the clock, in seconds: an hour, as the input may come slowly from a network.
+const LASTING: u32 = 3600;
 
 fn limits(settings: &Settings) -> para_confine::Limits {
     let pixels = settings.limits().pixels;
+    let is_gif = settings.to == Some(Format::Gif);
+    let a_pixel = if is_gif { MEMORY_A_PIXEL_OF_GIF } else { MEMORY_A_PIXEL };
     para_confine::Limits {
-        memory: pixels.saturating_mul(MEMORY_A_PIXEL).saturating_add(MEMORY),
+        memory: pixels.saturating_mul(a_pixel).saturating_add(MEMORY),
         output: pixels.saturating_mul(OUTPUT_A_PIXEL).saturating_add(OUTPUT),
         seconds: SECONDS,
+        lasting: LASTING,
     }
 }
 
@@ -219,12 +226,17 @@ fn convert(settings: &Settings, is_named_tga: bool, report: &mut Report) -> Resu
     }
     if picture.orientation != 1 {
         notes.set_upright();
+        if picture.orientation > 4 {
+            // Its sides have changed places.
+            notes.density = notes.density.map(|(across, down)| (down, across));
+        }
     }
     let is_stripped = settings.strip == Some(true);
     let (has_icc, has_exif, has_xmp) =
         (notes.icc.is_some(), notes.exif.is_some(), notes.xmp.is_some());
-    let is_told_otherwise = to != Format::Png && notes.is_other_than_srgb();
+    let (is_other, cicp) = (notes.is_other_than_srgb(), notes.cicp);
     let notes = notes.fitted(to, raster.channels(), is_stripped);
+    let is_told_otherwise = is_other && (to != Format::Png || notes.cicp != cicp);
     report.warn("profile_dropped", (has_icc && notes.icc.is_none()) || is_told_otherwise);
     report.warn("exif_dropped", !is_stripped && has_exif && notes.exif.is_none());
     report.warn("xmp_dropped", !is_stripped && has_xmp && notes.xmp.is_none());

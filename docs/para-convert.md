@@ -133,8 +133,9 @@ The parent opens files and never looks inside them. The child looks inside and c
 
 - Its standard input is the file to read, its standard output the temporary file to write, its standard error a pipe for
   its report. The parent opens all three, so the child needs no path and no right to open one.
-- Before it reads a byte it limits its own memory, processor time and output size, and turns on a system-call filter:
-  read from 0, write to 1 and 2, memory, and exit. Any other call kills it. If that cannot be turned on, it ends with
+- Before it reads a byte it limits its own memory, processor time, output size and how long it may last (an hour), and turns on a
+  system-call filter: read from 0, write to 1 and 2, memory of no file, and exit. Limits that were lower already stay. It ends with the
+  parent. Any other call kills it. If that cannot be turned on, it ends with
   `not_confined`, and nothing is converted.
 - So code run by a hostile file, were a decoder to allow that, could write a bad picture or a false report, and no more. The
   parent parses the report as untrusted, with limits.
@@ -142,7 +143,11 @@ The parent opens files and never looks inside them. The child looks inside and c
 Files:
 
 
-- An existing output is refused without `--force`. Two jobs with one output are refused before any work.
+- An existing output is refused without `--force`. Two jobs with one output are refused before any work, under whatever two names, and so
+  is an output that is another job's input.
+- `--force` replaces regular files only, and keeps their permissions (not their owner). Where the output is a link, what it leads to is
+  replaced.
+- Killed from outside, or by Ctrl-C, it leaves a `.para-convert-….tmp` beside the output, which may be deleted.
 - Output goes to a temporary file beside its place, `sync_all`, then into place: `rename` with `--force`, and
   otherwise `hard_link`, which fails if the name exists (tried: `AlreadyExists`), so there is no moment between
   looking and writing. Where a file system has no hard links, the output is created with `create_new` and removed on failure.
@@ -199,7 +204,7 @@ crates/convert   para-convert: options, requests, formats, losses, the two proce
 ```
 
 - The appendix's no-panic lints hold for the whole workspace, and `json` carries the block itself as well. `unsafe` is forbidden
-  everywhere but in `confine`, which calls three functions of the C library that Rust programs are linked with anyway.
+  everywhere but in `confine`, which calls a few functions of the C library that Rust programs are linked with anyway.
 - **Dependencies linked in: paranoid-codecs, at one full commit, and nothing else.** No serde, no clap. Tests
   only: `proptest`, as in the whole family.
 - What every CLI utility will share (the option table, answers, safe writing of files) stays in `convert` until a second

@@ -116,6 +116,16 @@ pub(crate) fn coloured(raster: Raster) -> Result<Raster, Fault> {
     })
 }
 
+/// RGB with alpha that came by itself, a byte for each pixel.
+pub(crate) fn with_alpha(raster: &Raster, alpha: &[u8]) -> Result<Raster, Fault> {
+    let mut alpha = alpha.iter();
+    each(raster, Channels::RGBA, |pixel, samples| {
+        samples.extend_from_slice(pixel);
+        // One that is missing makes the raster too short, which is refused.
+        samples.extend(alpha.next());
+    })
+}
+
 /// Whether any pixel is neither opaque nor clear.
 pub(crate) fn is_half_transparent(raster: &Raster) -> bool {
     raster.channels().alpha()

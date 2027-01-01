@@ -33,7 +33,7 @@ Each file is read by a process of its own that can only read that file, write it
 
 | Crate | What it is |
 | --- | --- |
-| [`para-confine`](crates/confine) | what a process gives up before it reads a file: limits, and a system-call filter of its own. The one crate with `unsafe`, in four places |
+| [`para-confine`](crates/confine) | what a process gives up before it reads a file: limits, and a system-call filter of its own. The one crate with `unsafe`, to call the C library |
 | [`para-json`](crates/json) | JSON, read strictly and within limits, and written so that it is always valid. Judged by Python's reader |
 
 ## Development

@@ -452,6 +452,7 @@ fn every_format_is_known_by_what_it_holds() {
         ("grey.psd", "psd", (64, 48), ""),
         ("grey.tga", "tga", (64, 48), ""),
         ("indexed.xcf", "xcf", (64, 48), " notes_unknown"),
+        ("inks.jxl", "jxl", (64, 48), " colours_approximate"),
         ("lossless-alpha.jxl", "jxl", (64, 48), ""),
         ("lossless-rgb.webp", "webp", (64, 48), ""),
         ("nikon.nef", "raw", (64, 48), " depth_reduced notes_unknown"),
@@ -481,15 +482,15 @@ fn every_format_is_known_by_what_it_holds() {
 
 #[test]
 fn a_tga_is_known_by_its_name_or_by_being_told() {
-    // Uncompressed RGB, one pixel: it begins as a cursor does.
-    let tga = b"\0\0\x02\0\0\0\0\0\0\0\0\0\x01\0\x01\0\x18\0\x03\x02\x01";
+    // Uncompressed RGB, two pixels: it begins as a cursor does.
+    let tga = b"\0\0\x02\0\0\0\0\0\0\0\0\0\x02\0\x01\0\x18\0\x03\x02\x01\x06\x05\x04";
     let folder = Folder::new().with("a.tga", tga).with("b", tga).with("c.tga", PPM);
     let jobs = r#"{"defaults":{"force":true},"jobs":[{"input":"a.tga","output":"a.ppm"},{"input":"b","output":"b.ppm","from":"tga"},
         {"input":"b","output":"x.ppm"},{"input":"c.tga","output":"c.ppm"},{"input":"c.tga","output":"y.ppm","from":"tga"}]}"#;
     let codes = codes(&ask(&folder, jobs).0);
     assert_eq!(codes[..4], ["ok", "ok", "unknown_input", "ok"]);
     assert_ne!(codes[4], "ok", "what is told is obeyed");
-    assert_eq!(folder.read("a.ppm"), b"P6\n1 1\n255\n\x01\x02\x03");
+    assert_eq!(folder.read("a.ppm"), b"P6\n2 1\n255\n\x01\x02\x03\x04\x05\x06");
     assert_eq!(folder.read("b.ppm"), folder.read("a.ppm"));
 }
 
@@ -579,6 +580,66 @@ fn the_other_pages_of_a_tiff_are_told_of() {
     assert_eq!(codes(&ask(&folder, r#"{"input":"a","output":"a.png"}"#).0), ["ok frames_dropped"]);
     let info = paranoid_png::probe(&folder.read("a.png"), paranoid_png::Limits::default()).unwrap();
     assert_eq!(info.density.unwrap().x, 11_811);
+}
+
+#[test]
+fn what_is_replaced_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = Folder::new().with("a.ppm", PPM).with("b.pam", b"old");
+    for mode in [0o600, 0o644, 0o440] {
+        let path = folder.0.join("b.pam");
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        assert!(run(&folder.0, &["a.ppm", "-o", "b.pam", "-f"], b"").status.success());
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, mode);
+        assert_eq!(folder.read("b.pam"), PAM);
+    }
+}
+
+#[test]
+fn only_files_are_replaced() {
+    let folder = Folder::new().with("a.ppm", PPM);
+    assert!(Command::new("mkfifo").arg(folder.0.join("pipe")).status().unwrap().success());
+    std::os::unix::fs::symlink("nowhere", folder.0.join("link")).unwrap();
+    for name in ["pipe", "link"] {
+        let request = format!(r#"{{"input":"a.ppm","output":"{name}","to":"pam","force":true}}"#);
+        assert_eq!(codes(&ask(&folder, &request).0), ["output_unwritable"], "{name}");
+    }
+    assert!(!fs::symlink_metadata(folder.0.join("pipe")).unwrap().is_file());
+    assert_eq!(folder.names(), ["a.ppm", "link", "pipe"]);
+}
+
+#[test]
+fn names_may_be_as_long_as_they_can_be_and_have_points() {
+    let long = format!("{}.pam", "x".repeat(251));
+    let folder = Folder::new().with("a.ppm", PPM).with("v1.2", PPM);
+    assert!(run(&folder.0, &["a.ppm", "-o", &long], b"").status.success());
+    assert!(run(&folder.0, &["v1.2", "-t", "pam"], b"").status.success());
+    assert_eq!((folder.read(&long), folder.read("v1.2.pam")), (PAM.into(), PAM.into()));
+}
+
+#[test]
+fn no_output_is_an_input_of_another() {
+    let folder = Folder::new().with("a.ppm", PPM).with("b.ppm", PPM);
+    let jobs = r#"{"defaults":{"force":true},"jobs":[{"input":"a.ppm","output":"./b.ppm"},{"input":"b.ppm","output":"c.ppm"}]}"#;
+    assert_eq!(refusal(&ask(&folder, jobs).0), r#""invalid_request""#);
+    // One file onto itself is another matter.
+    assert_eq!(
+        codes(&ask(&folder, r#"{"input":"a.ppm","output":"a.ppm","force":true}"#).0),
+        ["ok"]
+    );
+}
+
+#[test]
+fn density_is_turned_with_the_picture() {
+    use paranoid_tojpeg::{Facts, Picture, Ways, encode};
+    let picture = Picture { width: 2, height: 1, channels: 1, samples: &[0, 255] };
+    let facts = Facts { exif: Some(TURNED), density: Some((300, 150)), ..Facts::default() };
+    let folder = Folder::new().with("a.jpg", &encode(&picture, &Ways::default(), &facts).unwrap());
+    assert_eq!(codes(&ask(&folder, r#"{"input":"a.jpg","output":"b.jpg"}"#).0), ["ok"]);
+    let info =
+        paranoid_jpeg::probe(&folder.read("b.jpg"), paranoid_jpeg::Limits::default()).unwrap();
+    let density = info.density.unwrap();
+    assert_eq!((info.width, density.x, density.y), (1, 150, 300));
 }
 
 /// How many filters of system calls a process has, as the system says. A container may give it some.

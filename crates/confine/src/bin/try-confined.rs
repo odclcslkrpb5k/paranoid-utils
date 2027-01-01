@@ -9,7 +9,7 @@ use std::process::{Command, ExitCode};
 use para_confine::{Limits, confine};
 
 /// Room for the program itself and one allocation of [`LARGE`], and not for two.
-const LIMITS: Limits = Limits { memory: 96 << 20, output: 1 << 20, seconds: 1 };
+const LIMITS: Limits = Limits { memory: 96 << 20, output: 1 << 20, seconds: 1, lasting: 3 };
 /// See [`LIMITS`].
 const LARGE: usize = 48 << 20;
 
@@ -36,6 +36,7 @@ fn attempt(what: &str, mut other: &File) -> Result<(), Box<dyn Error>> {
             write!(io::stderr(), "{}", caught.is_err())?;
         }
         "write too much" => io::stdout().write_all(&vec![0; 2 << 20])?,
+        "wait for ever" => drop(io::stdin().read_to_end(&mut Vec::new())),
         "run for ever" => loop {
             std::hint::spin_loop();
         },
