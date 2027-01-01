@@ -22,9 +22,9 @@ use crate::talk::{Ask, Family};
 const EXTENSIONS: [&str; 4] = ["ttf", "otf", "ttc", "otc"];
 /// How deep folders are looked into: distributions have two or three, and a link may go round.
 const DEEPEST: u32 = 8;
-/// The most files that are looked at. A machine for design work has some thousands.
+/// The most files that are looked at below each place. A machine for design work has some thousands.
 const MOST_FILES: usize = 20_000;
-/// The most folders that are looked into, should a link lead to where there are no fonts but much else. TeX's have some thousand.
+/// The most folders that are looked into below each where fonts are, should a link lead to where there are no fonts but much else. TeX's have some thousand.
 const MOST_FOLDERS: usize = 4096;
 /// The longest table that is read, in bytes. The largest character maps have some hundred thousand.
 const LONGEST_TABLE: u32 = 1 << 22;
@@ -106,12 +106,11 @@ impl Installed {
     }
 
     fn among(folders: &[PathBuf]) -> Self {
-        let mut search = Search::default();
-        for folder in folders {
-            search.gather(folder, 0);
-        }
+        // Each is searched by itself: whatever the user's own folder links to takes nothing from the system's.
+        let files: BTreeSet<PathBuf> =
+            folders.iter().flat_map(|folder| Search::below(folder).files).collect();
         let mut all = Self::default();
-        for path in search.files {
+        for path in files {
             let number = all.files.len();
             let before = all.fonts.len();
             // What cannot be read is no font that could be used.
@@ -278,10 +277,25 @@ struct Search {
 }
 
 impl Search {
-    /// Adds every one below `folder`.
-    fn gather(&mut self, folder: &Path, depth: u32) {
+    /// Every one below `folder`, which is looked through level by level: each folder is come to by its shortest way, so that
+    /// none is left out as too deep that is not.
+    fn below(folder: &Path) -> Self {
+        let mut all = Self::default();
+        let mut level = vec![folder.to_owned()];
+        for _ in 0..=DEEPEST {
+            let mut next = Vec::new();
+            for folder in level {
+                all.look_into(&folder, &mut next);
+            }
+            level = next;
+        }
+        all
+    }
+
+    /// Adds the files of a folder, and to `next` what may be folders in it.
+    fn look_into(&mut self, folder: &Path, next: &mut Vec<PathBuf>) {
         let Ok(own) = fs::metadata(folder) else { return };
-        let is_enough = depth > DEEPEST || self.seen.len() >= MOST_FOLDERS;
+        let is_enough = self.seen.len() >= MOST_FOLDERS;
         if !own.is_dir() || is_enough || !self.seen.insert((own.dev(), own.ino())) {
             return;
         }
@@ -294,8 +308,10 @@ impl Search {
             let extension = path.extension().and_then(|own| own.to_str()).unwrap_or_default();
             if EXTENSIONS.iter().any(|own| own.eq_ignore_ascii_case(extension)) {
                 self.files.insert(path);
-            } else if entry.file_type().is_ok_and(|own| own.is_dir() || own.is_symlink()) {
-                self.gather(&path, depth.saturating_add(1));
+            } else if next.len() < MOST_FOLDERS
+                && entry.file_type().is_ok_and(|own| own.is_dir() || own.is_symlink())
+            {
+                next.push(path);
             }
         }
     }
@@ -450,7 +466,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
 
-    use super::{Ask, Family, Installed, Known, NAMING, Search, folders, tables};
+    use super::{Ask, Family, Installed, Known, MOST_FOLDERS, NAMING, Search, folders, tables};
 
     fn ask(families: &[Family], weight: u16, is_italic: bool) -> Ask {
         Ask { families: families.to_vec(), weight, width: 5, is_italic, character: None }
@@ -546,19 +562,43 @@ mod tests {
         assert_eq!(font.file, 0);
     }
 
+    /// An empty folder of this test's own.
+    fn folder(name: &str) -> PathBuf {
+        let own = std::env::temp_dir().join(format!("para-convert-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&own).unwrap();
+        own
+    }
+
     #[test]
     fn links_that_go_round_are_followed_once() {
-        let folder =
-            std::env::temp_dir().join(format!("para-convert-links-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder("links");
         for name in ["a", "b", "c", "d", "e", "f"] {
             std::os::unix::fs::symlink(&folder, folder.join(name)).unwrap();
         }
         std::fs::write(folder.join("x.ttf"), "").unwrap();
-        let mut search = Search::default();
-        search.gather(&folder, 0);
+        let search = Search::below(&folder);
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!((search.files.len(), search.seen.len()), (1, 1));
+    }
+
+    /// The user's folder links to the system's from where nothing below is looked into, and to very many folders.
+    #[test]
+    fn what_one_folder_links_to_hides_nothing_of_another() {
+        let folder = folder("hidden");
+        let (own, system) = (folder.join("own"), folder.join("system"));
+        let deep = own.join("1/2/3/4/5/6/7");
+        std::fs::create_dir_all(&deep).unwrap();
+        for number in 0..MOST_FOLDERS {
+            std::fs::create_dir(own.join(format!("x{number}"))).unwrap();
+        }
+        let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fonts");
+        std::fs::create_dir(&system).unwrap();
+        std::fs::create_dir(system.join("a")).unwrap();
+        std::fs::copy(fonts.join("para-test.ttf"), system.join("a/a.ttf")).unwrap();
+        std::os::unix::fs::symlink(&system, deep.join("8")).unwrap();
+        let all = Installed::among(&[own, system]);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(all.fonts.len(), 1);
     }
 
     /// A file whose list names one table over and over would otherwise be read over and over.

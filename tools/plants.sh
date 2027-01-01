@@ -113,6 +113,7 @@ plant_font_index_lost() { sed -i 's/^        at = at.saturating_add(length);/   
 plant_packed_damage_not_told() { sed -i 's/let is_sound = \(.*\)end.ends_with(&length));/let is_sound =\n            \1end.ends_with(\&length[..0]));/' crates/convert/src/gzip.rs; }
 plant_no_family_is_one() { sed -i 's/Wanted::Name("")))/Wanted::Name("?")))/' crates/convert/src/talk.rs; }
 plant_font_not_skipped() { sed -i 's/^                skip(talk, length)?;/                skip(talk, length.min(1))?;/' crates/convert/src/talk.rs; }
-plant_folders_seen_forgotten() { sed -i 's/self.seen.insert((own.dev(), own.ino()))/self.seen.insert((own.dev(), depth.into()))/' crates/convert/src/fonts.rs; }
+plant_folders_seen_forgotten() { sed -i 's/^        let Ok(entries) = fs::read_dir(folder)/        self.seen.remove(\&(own.dev(), own.ino()));\n&/' crates/convert/src/fonts.rs; }
 plant_style_not_told() { sed -i 's/is_exact: is_asked_for && self.has_style(ask)/is_exact: is_asked_for || self.has_style(ask)/' crates/convert/src/fonts.rs; }
 plant_loose_fuzz_pin() { sed -i 's/^libfuzzer-sys = "=/libfuzzer-sys = "/' fuzz/Cargo.toml; }
+plant_system_fonts_hidden() { sed -i 's/folders.iter().flat_map(/folders.iter().take(1).flat_map(/' crates/convert/src/fonts.rs; }

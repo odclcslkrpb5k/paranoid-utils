@@ -9,6 +9,9 @@ pub(crate) const MARK: &[u8] = b"\x1f\x8b\x08";
 /// The most that a drawing may come to, in bytes: what paranoid-svg allows the drawings inside one.
 const MOST: usize = 1 << 26;
 
+/// What each wrapping costs beside what is in it, in the units of the decoders' work: some 3 microseconds, as measured.
+const WRAPPING_WORK: u64 = 4096;
+
 /// What is in the wrapping, as far as it can be read, and what is missing of it. `None` if there is no wrapping. There may be
 /// several, one behind another, whose insides belong together.
 pub(crate) fn unpacked(data: &[u8], most_work: u64) -> Option<(Vec<u8>, Missing)> {
@@ -22,6 +25,7 @@ pub(crate) fn unpacked(data: &[u8], most_work: u64) -> Option<(Vec<u8>, Missing)
             missing.is_damaged = true;
             break;
         };
+        work = WRAPPING_WORK.saturating_add(work);
         let limit = MOST.saturating_sub(all.len());
         let how = Raw { limit, reserve: 0, max_work: most_work.saturating_sub(work) };
         let (mut out, used) = inflate_used(inside, how, &mut work);
