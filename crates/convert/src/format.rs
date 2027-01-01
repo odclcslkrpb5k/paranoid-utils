@@ -107,7 +107,7 @@ impl Format {
     /// The format of `data`, by what it holds. TGA has no mark of its own, and is never found so.
     pub(crate) fn of(data: &[u8]) -> Option<Self> {
         /// Where each of these files begins with a mark that no other does.
-        const MARKS: [(&[u8], Format); 15] = [
+        const MARKS: [(&[u8], Format); 13] = [
             (b"\x89PNG\r\n\x1a\n", Format::Png),
             (b"\xff\xd8\xff", Format::Jpeg),
             (b"GIF87a", Format::Gif),
@@ -121,8 +121,6 @@ impl Format {
             (b"\xff\x0a", Format::Jxl),
             (b"\0\0\0\x0cJXL \r\n\x87\n", Format::Jxl),
             (b"BM", Format::Bmp),
-            (b"\0\0\x01\0", Format::Ico),
-            (b"\0\0\x02\0", Format::Ico),
         ];
         // Many camera raw files are TIFF files by their form, so these are asked first.
         if is_raw(data) {
@@ -136,9 +134,19 @@ impl Format {
             [b'I', b'I', b'*' | b'+', 0, ..] | [b'M', b'M', 0, b'*' | b'+', ..] => Some(Self::Tiff),
             [b'P', b'7', b'\n' | b'\r', ..] => Some(Self::Pam),
             [b'P', b'1'..=b'6', space, ..] if space.is_ascii_whitespace() => Some(Self::Pnm),
+            [0, 0, 1 | 2, 0, ..] if is_icon(data) => Some(Self::Ico),
             _ => of_brands(data).or_else(|| is_svg(data).then_some(Self::Svg)),
         }
     }
+}
+
+/// Whether an icon's list of pictures makes sense. Its first four bytes are also those of a TGA.
+fn is_icon(data: &[u8]) -> bool {
+    let Some(count) = data.get(4..).and_then(<[u8]>::first_chunk::<2>) else { return false };
+    let Some(place) = data.get(18..).and_then(<[u8]>::first_chunk::<4>) else { return false };
+    let list = u32::from(u16::from_le_bytes(*count)).saturating_mul(16).saturating_add(6);
+    // The first picture lies behind the list, which has a 0 in a place of its own.
+    list > 6 && data.get(9) == Some(&0) && u32::from_le_bytes(*place) >= list
 }
 
 fn is_raw(data: &[u8]) -> bool {

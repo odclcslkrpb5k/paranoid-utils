@@ -1,4 +1,4 @@
-//! The options, in one table: arguments, JSON, `--help`, `--formats` and `--schema` all come from it, so
+//! The options, in one table: arguments, JSON, `--help` and `--schema` all come from it, so
 //! that they cannot say different things.
 
 use para_json::{Object, Value};
@@ -46,8 +46,8 @@ pub(crate) struct Choice {
     pub(crate) help: &'static str,
 }
 
-/// The most that `max_pixels` may be. The memory and the output that are allowed grow with it, and with
-/// more than this no address would be left for them.
+/// The most that `max_pixels` may be. The address space that is allowed grows with it: with this it is
+/// 1 TiB, where the processor has 128.
 const MOST_PIXELS: u64 = 1 << 36;
 
 const fn choice(
@@ -102,7 +102,7 @@ pub(crate) static CHOICES: [Choice; 12] = [
         "frame",
         None,
         Kind::Count(4_294_967_295),
-        "which picture of an animation or icon, from 1 (default: the first, with a warning)",
+        "which picture of an animation or icon, from 1 (default: the one that programs for still pictures show, with a warning)",
     ),
     choice(Key::Strip, "strip", None, Kind::Flag, "leave out EXIF and XMP: place, camera, editing"),
     choice(Key::Force, "force", Some('f'), Kind::Flag, "replace an output that exists"),
@@ -114,7 +114,7 @@ pub(crate) static CHOICES: [Choice; 12] = [
         "convert what can be read of a damaged file",
     ),
     choice(Key::Strict, "strict", None, Kind::Flag, "make every loss an error, not a warning"),
-    choice(Key::DryRun, "dry_run", None, Kind::Flag, "read and check everything, write nothing"),
+    choice(Key::DryRun, "dry_run", None, Kind::Flag, "read and convert everything, write nothing"),
     choice(
         Key::MaxPixels,
         "max_pixels",

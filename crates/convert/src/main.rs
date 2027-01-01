@@ -13,6 +13,7 @@ mod options;
 mod parent;
 mod picture;
 mod request;
+mod tiff;
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -35,7 +36,8 @@ const WRONG: u8 = 2;
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1).peekable();
     if arguments.next_if(|first| first == child::ROLE).is_some() {
-        return child::run(arguments.next().as_ref());
+        let (settings, hint) = (arguments.next(), arguments.next());
+        return child::run(settings.as_ref(), hint.as_ref());
     }
     let is_piped = !io::stdin().is_terminal();
     let (is_json, asked) = from_arguments(arguments);
@@ -53,7 +55,7 @@ fn respond(asked: Result<Asked, Fault>, is_json: bool, is_piped: bool) -> ExitCo
         Ok(Asked::Help) => print(&help()),
         Ok(Asked::Version) => print(concat!("para-convert ", env!("CARGO_PKG_VERSION"), "\n")),
         Ok(Asked::Formats) => print(&formats(is_json)),
-        Ok(Asked::Schema) => print(&format!("{}\n", schema())),
+        Ok(Asked::Schema) => print(&format!("{}\n", schemas())),
         Ok(Asked::Convert(request)) => run(request, is_json),
         Ok(Asked::Nothing) if is_piped => match sent() {
             Ok(request) => run(request, true),
@@ -152,6 +154,51 @@ fn run(request: Request, is_json: bool) -> ExitCode {
     if is_ok && is_told { ExitCode::SUCCESS } else { ExitCode::from(FAILED) }
 }
 
+/// JSON Schemas of what is asked and what is answered.
+fn schemas() -> Object {
+    let kind = |name: &str| Object::new().with("type", name);
+    let either = |name: &str| Object::new().with("type", vec![name.into(), "null".into()]);
+    let one_of = |names: Vec<Value>| kind("string").with("enum", names);
+    let object = |properties: Object, required: &[&str]| {
+        let required: Vec<Value> = required.iter().map(|name| (*name).into()).collect();
+        kind("object").with("properties", properties).with("required", required)
+    };
+    let errors = Code::ALL.iter().map(|code| code.name().into()).collect();
+    let error = Object::new()
+        .with("code", one_of(errors))
+        .with("message", kind("string"))
+        .with("line", kind("integer"))
+        .with("column", kind("integer"));
+    let error = object(error, &["code", "message"]);
+    let error = Object::new().with("oneOf", vec![error.into(), kind("null").into()]);
+    let warnings = WARNINGS.iter().map(|(code, _)| (*code).into()).collect();
+    let warning = Object::new().with("code", one_of(warnings)).with("message", kind("string"));
+    let warnings = kind("array").with("items", object(warning, &["code", "message"]));
+    let result = Object::new()
+        .with("ok", kind("boolean"))
+        .with("input", kind("string"))
+        .with("output", kind("string"))
+        .with("to", kind("string"))
+        .with("input_lossy", kind("boolean"))
+        .with("output_lossy", kind("boolean"))
+        .with("from", either("string"))
+        .with("width", either("integer"))
+        .with("height", either("integer"))
+        .with("bytes_in", kind("integer"))
+        .with("bytes_out", kind("integer"))
+        .with("warnings", warnings)
+        .with("error", error.clone());
+    let all = ["ok", "input", "output", "to", "from", "width", "height", "bytes_in", "bytes_out"];
+    let result = object(result, &[&all[..], &["warnings", "error"]].concat());
+    let answer = Object::new()
+        .with("ok", kind("boolean"))
+        .with("error", error)
+        .with("results", kind("array").with("items", result));
+    Object::new()
+        .with("request", schema())
+        .with("answer", object(answer, &["ok", "error", "results"]))
+}
+
 /// What became of one file, for a program.
 fn told(job: &Planned, report: &Report) -> Object {
     let mut object = Object::new()
@@ -210,7 +257,7 @@ input, and the answer is always JSON.
         "      --jobs N               files converted at once (default: one for each processor)
       --json                 answer in JSON, on standard output
       --formats              the formats that are read and written
-      --schema               JSON Schema of a request
+      --schema               JSON Schemas of a request and of an answer
   -h, --help                 this
   -V, --version              the version
 
@@ -248,4 +295,18 @@ fn formats(is_json: bool) -> String {
         format!("{:<7} {is_written:<8} {extensions}\n", facts.name)
     });
     std::iter::once("format  written  extensions\n".to_owned()).chain(lines).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CHOICES, help, schemas};
+
+    #[test]
+    fn every_option_is_in_the_help_and_in_the_schema() {
+        let (help, schemas) = (help(), schemas().to_string());
+        for choice in &CHOICES {
+            assert!(help.contains(&choice.line()), "{}", choice.name);
+            assert!(schemas.contains(&format!("\"{}\":", choice.name)), "{}", choice.name);
+        }
+    }
 }

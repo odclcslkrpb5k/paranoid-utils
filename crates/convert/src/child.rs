@@ -39,7 +39,7 @@ pub(crate) struct Report {
 }
 
 /// The codes of warnings. Each is a loss, or a thing the decoder could not do.
-pub(crate) const WARNINGS: [(&str, &str); 11] = [
+pub(crate) const WARNINGS: [(&str, &str); 12] = [
     ("alpha_flattened", "transparency was put on a colour"),
     ("alpha_reduced", "what was partly transparent is now opaque or clear"),
     ("colours_reduced", "there were more than 256 colours, and the nearest ones were mixed"),
@@ -53,9 +53,13 @@ pub(crate) const WARNINGS: [(&str, &str); 11] = [
     ("xmp_dropped", "XMP is not in the output"),
     (
         "notes_unknown",
-        "this format's EXIF and XMP, if any, cannot be read yet, and are not in the output",
+        "the file seems to have EXIF or XMP that cannot be read yet, and is not in the output",
     ),
     ("frames_dropped", "only one of the file's pictures was converted"),
+    (
+        "incomplete",
+        "only what could be read of a damaged file, or within the limits, was converted",
+    ),
     ("left_out", "something in the file is not supported, and was left out"),
 ];
 
@@ -138,8 +142,12 @@ fn limits(settings: &Settings) -> para_confine::Limits {
     }
 }
 
-/// The child's whole run. Its argument is the settings, in JSON.
-pub(crate) fn run(settings: Option<&OsString>) -> ExitCode {
+/// What follows the settings where the file's name says that it is a TGA.
+pub(crate) const NAMED_TGA: &str = "tga";
+
+/// The child's whole run. Its arguments are the settings, in JSON, and perhaps [`NAMED_TGA`].
+pub(crate) fn run(settings: Option<&OsString>, hint: Option<&OsString>) -> ExitCode {
+    let is_named_tga = hint.is_some_and(|hint| hint == NAMED_TGA);
     let settings = settings.and_then(|text| text.to_str()).and_then(read_settings);
     let mut report = Report::default();
     let result = match settings {
@@ -147,7 +155,7 @@ pub(crate) fn run(settings: Option<&OsString>) -> ExitCode {
         Some(settings) => confine(limits(&settings))
             .map_err(|error| Fault::new(Code::NotConfined, error.to_string()))
             .and_then(|()| {
-                let work = AssertUnwindSafe(|| convert(&settings, &mut report));
+                let work = AssertUnwindSafe(|| convert(&settings, is_named_tga, &mut report));
                 catch_unwind(work).unwrap_or_else(|_panic| {
                     let message = "the converter has a fault, and stopped";
                     Err(Fault::new(Code::ConverterCrashed, message))
@@ -170,15 +178,13 @@ fn read_settings(text: &str) -> Option<Settings> {
     Some(settings)
 }
 
-fn convert(settings: &Settings, report: &mut Report) -> Result<(), Fault> {
+fn convert(settings: &Settings, is_named_tga: bool, report: &mut Report) -> Result<(), Fault> {
     let data = input(settings)?;
     report.bytes_in = u64::try_from(data.len()).unwrap_or(u64::MAX);
     let to = settings.to.ok_or_else(|| Fault::new(Code::Format, "no format to write"))?;
-    let format = match settings.from {
-        // TGA has no mark, and may only be what the file's name says: what it holds is believed first.
-        None | Some(Format::Tga) => Format::of(&data).or(settings.from),
-        named => named,
-    };
+    // TGA has no mark of its own: a file is one by its name, if it is nothing else by what it holds.
+    let by_name = is_named_tga.then_some(Format::Tga);
+    let format = settings.from.or_else(|| Format::of(&data)).or(by_name);
     let format = format.ok_or_else(|| {
         Fault::new(
             Code::UnknownInput,
@@ -191,6 +197,7 @@ fn convert(settings: &Settings, report: &mut Report) -> Result<(), Fault> {
     check(settings, &picture)?;
     let is_from_inks = picture.is_from_inks || is_inks(picture.raster.channels());
     report.warn("frames_dropped", picture.count > 1 && settings.frame.is_none());
+    report.warn("incomplete", picture.missing.is_damaged || picture.missing.is_limited);
     report.warn("left_out", picture.missing.is_left_out);
     report.warn("depth_reduced", picture.is_deeper);
     report.warn("colours_approximate", is_from_inks);
@@ -242,7 +249,7 @@ fn convert(settings: &Settings, report: &mut Report) -> Result<(), Fault> {
 fn input(settings: &Settings) -> Result<Vec<u8>, Fault> {
     /// What is read at once.
     const PIECE: usize = 1 << 20;
-    // No sound file is longer than its pixels at 16 bytes each, and it must leave room to decode.
+    // Half of the memory, so that there is room to decode. Hardly a file has 8 bytes for each pixel.
     let most =
         settings.limits().pixels.saturating_mul(MEMORY_A_PIXEL / 2).saturating_add(MEMORY / 2);
     let mut from = io::stdin().lock().take(most.saturating_add(1));

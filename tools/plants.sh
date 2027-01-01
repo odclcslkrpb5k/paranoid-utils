@@ -80,3 +80,15 @@ plant_metadata_lost() { sed -i '/^fn jpeg(/,/^}/s/exif: notes.exif.as_deref(),/e
 plant_quality_ignored() { sed -i 's/quality: settings.quality(),/quality: settings.quality().max(90),/' "$encode"; }
 plant_chroma_ignored() { sed -i "s/None | Some(Chroma::Full) => Colours::Full,/None | Some(Chroma::Full) => Colours::HalfAcross,/" "$encode"; }
 plant_useless_option_ignored() { sed -i 's/("chroma", !is_jpeg \&\& /("chroma", is_jpeg \&\& /' crates/convert/src/options.rs; }
+
+format=crates/convert/src/format.rs
+
+plant_two_commits() { sed -i '/^paranoid-avif = /s/rev = "c/rev = "d/' Cargo.toml; }
+plant_tga_as_icon() { sed -i 's/^    list > 6 \&\& .*/    list < u32::MAX || u32::from_le_bytes(*place) >= list/' "$format"; }
+plant_told_format_ignored() { sed -i 's/settings.from.or_else(|| Format::of(&data)).or(by_name)/Format::of(\&data).or(settings.from).or(by_name)/' "$child"; }
+plant_inks_not_told() { sed -i 's/report.warn("colours_approximate", is_from_inks);/report.warn("colours_approximate", picture.is_from_inks);/' "$child"; }
+plant_avif_as_heic() { sed -i 's/if has(&\[b"avif", b"avis"\])/if has(\&[b"avix", b"avis"])/' "$format"; }
+plant_pages_not_told() { sed -i 's/count: tiff.map_or(1, Tiff::pages),/count: tiff.map_or(1, Tiff::pages).min(1),/' crates/convert/src/decode.rs; }
+plant_incomplete_not_told() { sed -i 's/picture.missing.is_damaged || picture.missing.is_limited/picture.missing.is_limited/' "$child"; }
+plant_same_file_twice() { sed -i 's/!taken.insert(true_name(path))/!taken.insert(true_name(path).join(path))/' "$parent"; }
+plant_killed_not_told() { sed -i 's/_ => failed(ended(status)),/_ => failed(Fault::new(Code::Corrupt, ended(status).message)),/' "$parent"; }

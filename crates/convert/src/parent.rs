@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
-use crate::child::{ROLE, Report};
+use crate::child::{NAMED_TGA, ROLE, Report};
 use crate::fault::{Code, Fault};
 use crate::format::Format;
 use crate::options::Settings;
@@ -30,6 +30,10 @@ pub(crate) struct Planned {
     pub(crate) input: Place,
     pub(crate) output: Place,
     pub(crate) settings: Settings,
+    /// By the input's name, which is believed only where the file does not tell.
+    pub(crate) is_named_tga: bool,
+    /// A folder that was named as one, and is made if it is not there.
+    pub(crate) folder: Option<PathBuf>,
 }
 
 /// Settles every job. Nothing is touched if one of them makes no sense.
@@ -40,7 +44,7 @@ pub(crate) fn plan(request: Request) -> Result<Vec<Planned>, Fault> {
     for job in request.jobs {
         let job = settle(job)?;
         let is_again = match &job.output {
-            Place::File(path) => !taken.insert(path.clone()),
+            Place::File(path) => !taken.insert(true_name(path)),
             Place::Standard => std::mem::replace(&mut writes_standard, true),
         };
         if is_again {
@@ -73,6 +77,10 @@ fn settle(job: Job) -> Result<Planned, Fault> {
         Some(Place::Standard) => false,
         None => true,
     };
+    let made = match &output {
+        Some(Place::File(path)) if folder => Some(path.clone()),
+        _ => None,
+    };
     if let (None, false, Some(Place::File(path))) = (settings.to, folder, &output) {
         settings.to = extension(path).and_then(|own| Format::named(&own));
     }
@@ -104,12 +112,23 @@ fn settle(job: Job) -> Result<Planned, Fault> {
             ));
         }
     };
-    if let (None, Place::File(path)) = (settings.from, &input) {
-        // Believed only where the file itself does not tell.
-        settings.from =
-            extension(path).and_then(|own| Format::named(&own)).filter(|from| *from == Format::Tga);
-    }
-    Ok(Planned { input, output, settings })
+    let is_named_tga = match &input {
+        Place::File(path) => {
+            extension(path).and_then(|own| Format::named(&own)) == Some(Format::Tga)
+        }
+        Place::Standard => false,
+    };
+    Ok(Planned { input, output, settings, is_named_tga, folder: made })
+}
+
+/// One name for each file, however it is spelled: by its folder's true place, and where a link of that
+/// name leads. What cannot be looked up keeps its spelling, and is told of when it is opened.
+fn true_name(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_absent| {
+        let folder = path.parent().filter(|own| !own.as_os_str().is_empty());
+        let folder = fs::canonicalize(folder.unwrap_or(Path::new("."))).ok();
+        folder.zip(path.file_name()).map_or_else(|| path.to_owned(), |(own, name)| own.join(name))
+    })
 }
 
 /// Converts all of them, some at once, and hands each to `done` with its place among them as it is over.
@@ -171,8 +190,18 @@ fn convert(job: &Planned) -> Report {
             if !is_forced && fs::symlink_metadata(path).is_ok() {
                 return failed(exists(path));
             }
+            let parent = path.parent().filter(|own| !own.as_os_str().is_empty());
             if is_dry {
+                let is_there = parent.is_none_or(Path::is_dir);
+                if !is_there && job.folder.is_none() {
+                    return failed(unwritable(path, &ErrorKind::NotFound.into()));
+                }
                 return child(job, input, Stdio::null());
+            }
+            if let Some(folder) = &job.folder
+                && let Err(error) = fs::create_dir_all(folder)
+            {
+                return failed(unwritable(folder, &error));
             }
             let (temporary, file) = match Temporary::beside(path) {
                 Ok(made) => made,
@@ -218,6 +247,7 @@ fn child(job: &Planned, input: Stdio, output: Stdio) -> Report {
     let started = Command::new("/proc/self/exe")
         .arg(ROLE)
         .arg(job.settings.to_json().to_string())
+        .args(job.is_named_tga.then_some(NAMED_TGA))
         .env_clear()
         .stdin(input)
         .stdout(output)

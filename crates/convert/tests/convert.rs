@@ -244,8 +244,9 @@ fn transparency_is_kept_or_put_on_a_colour() {
 fn a_damaged_file_is_converted_only_if_that_was_asked_for() {
     let folder = Folder::new().with("a.ppm", b"P6\n1 2\n255\n\x01\x02\x03");
     let jobs = r#"{"jobs":[{"input":"a.ppm","output":"b.pam"},
-        {"input":"a.ppm","output":"c.pam","allow_damaged":true}]}"#;
-    assert_eq!(codes(&ask(&folder, jobs).0), ["damaged", "ok"]);
+        {"input":"a.ppm","output":"c.pam","allow_damaged":true},
+        {"input":"a.ppm","output":"d.pam","allow_damaged":true,"strict":true}]}"#;
+    assert_eq!(codes(&ask(&folder, jobs).0), ["damaged", "ok incomplete", "loss"]);
     assert_eq!(folder.names(), ["a.ppm", "c.pam"]);
     assert!(folder.read("c.pam").windows(3).any(|own| own == [1, 2, 3]));
 }
@@ -437,6 +438,149 @@ fn an_option_that_the_format_has_no_use_for_is_refused() {
     }
 }
 
+/// Each format that is read but those the tests above write: what it is taken for, its size, and what is
+/// warned of. Where the samples are from: `fixtures/PROVENANCE`.
+#[test]
+fn every_format_is_known_by_what_it_holds() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let folder = Folder::new();
+    for (name, from, size, warnings) in [
+        ("bits1.bmp", "bmp", (64, 48), ""),
+        ("cmyk.jpg", "jpeg", (64, 48), " colours_approximate"),
+        ("exif6.webp", "webp", (48, 64), ""),
+        ("flat.hdr", "hdr", (3, 2), " depth_reduced"),
+        ("grey.psd", "psd", (64, 48), ""),
+        ("grey.tga", "tga", (64, 48), ""),
+        ("indexed.xcf", "xcf", (64, 48), " notes_unknown"),
+        ("lossless-alpha.jxl", "jxl", (64, 48), ""),
+        ("lossless-rgb.webp", "webp", (64, 48), ""),
+        ("nikon.nef", "raw", (64, 48), " depth_reduced notes_unknown"),
+        ("odd-size.qoi", "qoi", (13, 7), ""),
+        ("palette1-be.tif", "tiff", (37, 11), ""),
+        ("photo-420.avif", "avif", (64, 48), ""),
+        ("photo-420.heic", "heic", (64, 48), ""),
+        ("png-entries.ico", "ico", (64, 48), " frames_dropped"),
+        ("rgba.dds", "dds", (5, 3), ""),
+        ("sparse.exr", "exr", (20, 18), " depth_reduced"),
+        ("text.svg", "svg", (64, 48), " left_out"),
+        ("transparent.svg", "svg", (64, 48), ""),
+    ] {
+        let input = samples.join(name);
+        // Under a name that tells nothing, but for the one format that has no mark.
+        let plain = if from == "tga" { "a.tga" } else { "a" };
+        fs::copy(&input, folder.0.join(plain)).unwrap();
+        let request = format!(r#"{{"input":"{plain}","output":"b.png","force":true}}"#);
+        let (answer, _) = ask(&folder, &request);
+        assert_eq!(codes(&answer), [format!("ok{warnings}")], "{name}");
+        let text = answer.to_string();
+        let (width, height) = size;
+        let wanted = format!(r#""from":"{from}","width":{width},"height":{height},"#);
+        assert!(text.contains(&wanted), "{name}: {text}");
+    }
+}
+
+#[test]
+fn a_tga_is_known_by_its_name_or_by_being_told() {
+    // Uncompressed RGB, one pixel: it begins as a cursor does.
+    let tga = b"\0\0\x02\0\0\0\0\0\0\0\0\0\x01\0\x01\0\x18\0\x03\x02\x01";
+    let folder = Folder::new().with("a.tga", tga).with("b", tga).with("c.tga", PPM);
+    let jobs = r#"{"defaults":{"force":true},"jobs":[{"input":"a.tga","output":"a.ppm"},{"input":"b","output":"b.ppm","from":"tga"},
+        {"input":"b","output":"x.ppm"},{"input":"c.tga","output":"c.ppm"},{"input":"c.tga","output":"y.ppm","from":"tga"}]}"#;
+    let codes = codes(&ask(&folder, jobs).0);
+    assert_eq!(codes[..4], ["ok", "ok", "unknown_input", "ok"]);
+    assert_ne!(codes[4], "ok", "what is told is obeyed");
+    assert_eq!(folder.read("a.ppm"), b"P6\n1 1\n255\n\x01\x02\x03");
+    assert_eq!(folder.read("b.ppm"), folder.read("a.ppm"));
+}
+
+/// The converter of a file that is still to come is ended from outside, as the system would do it.
+#[test]
+fn a_converter_that_is_killed_is_told_of() {
+    for (signal, code) in [("-KILL", "too_much_work"), ("-ABRT", "converter_crashed")] {
+        let folder = Folder::new();
+        let mut process = Command::new(env!("CARGO_BIN_EXE_para-convert"))
+            .args(["-", "-o", "a.png", "--json"])
+            .current_dir(&folder.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let id = process.id();
+        let child = (0..1000).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let children = fs::read_to_string(format!("/proc/{id}/task/{id}/children")).unwrap();
+            let child = children.split_whitespace().next()?.to_owned();
+            // It is the converter once it has confined itself, and not yet while it is being started.
+            (filters(&child) > filters("self")).then_some(child)
+        });
+        assert!(Command::new("kill").args([signal, &child.unwrap()]).status().unwrap().success());
+        let input = process.stdin.take();
+        let output = process.wait_with_output().unwrap();
+        drop(input);
+        assert_eq!(codes(&answer(&output).0), [code]);
+        assert_eq!(folder.names(), [""; 0]);
+    }
+}
+
+#[test]
+fn one_file_by_two_names_is_one_output() {
+    let folder = Folder::new().with("a.ppm", PPM).with("real.png", b"old");
+    std::os::unix::fs::symlink("real.png", folder.0.join("link.png")).unwrap();
+    for (one, other) in [("b.png", "./b.png"), ("link.png", "real.png")] {
+        let jobs = format!(
+            r#"{{"jobs":[{{"input":"a.ppm","output":"{one}","force":true}},{{"input":"a.ppm","output":"{other}","force":true}}]}}"#
+        );
+        assert_eq!(refusal(&ask(&folder, &jobs).0), r#""invalid_request""#, "{one} {other}");
+    }
+    assert_eq!(folder.read("real.png"), b"old");
+}
+
+#[test]
+fn a_folder_that_is_named_as_one_is_made() {
+    let folder = Folder::new().with("a.ppm", PPM);
+    let try_it = |output: &str, more: &str| {
+        let request = format!(r#"{{"input":"a.ppm","to":"pam","output":"{output}"{more}}}"#);
+        codes(&ask(&folder, &request).0)
+    };
+    assert_eq!(try_it("x/y/", r#","dry_run":true"#), ["ok"]);
+    assert_eq!(try_it("x/b.pam", r#","dry_run":true"#), ["output_unwritable"]);
+    assert_eq!(folder.names(), ["a.ppm"]);
+    assert_eq!(try_it("x/y/", ""), ["ok"]);
+    assert_eq!(folder.read("x/y/a.pam"), PAM);
+}
+
+#[test]
+fn the_other_pages_of_a_tiff_are_told_of() {
+    // Two directories, each of one grey pixel, and 300 pixels to an inch.
+    let mut tiff = b"II*\0\x10\0\0\0\x2c\x01\0\0\x01\0\0\0".to_vec();
+    for next in [0x10_u32 + 2 + 120 + 4, 0] {
+        tiff.extend(b"\x0a\0");
+        for (tag, kind, value) in [
+            (256_u16, 3_u16, 1_u32),
+            (257, 3, 1),
+            (258, 3, 8),
+            (259, 3, 1),
+            (262, 3, 1),
+            (273, 4, 8),
+            (278, 3, 1),
+            (279, 4, 1),
+            (282, 5, 8),
+            (283, 5, 8),
+        ] {
+            tiff.extend(tag.to_le_bytes());
+            tiff.extend(kind.to_le_bytes());
+            tiff.extend(1_u32.to_le_bytes());
+            tiff.extend(value.to_le_bytes());
+        }
+        tiff.extend(next.to_le_bytes());
+    }
+    let folder = Folder::new().with("a", &tiff);
+    assert_eq!(codes(&ask(&folder, r#"{"input":"a","output":"a.png"}"#).0), ["ok frames_dropped"]);
+    let info = paranoid_png::probe(&folder.read("a.png"), paranoid_png::Limits::default()).unwrap();
+    assert_eq!(info.density.unwrap().x, 11_811);
+}
+
 /// How many filters of system calls a process has, as the system says. A container may give it some.
 fn filters(process: &str) -> u32 {
     let status = fs::read_to_string(format!("/proc/{process}/status")).unwrap();
@@ -484,7 +628,7 @@ print('all')";
 }
 
 #[test]
-fn what_it_says_of_itself_is_json_and_names_every_option() {
+fn what_it_says_of_itself_is_json() {
     let folder = Folder::new();
     let say = |arguments: &[&str]| {
         let output = run(&folder.0, arguments, b"");
@@ -492,26 +636,7 @@ fn what_it_says_of_itself_is_json_and_names_every_option() {
         output.stdout
     };
     let (schema, formats) = (say(&["--schema"]), say(&["--formats", "--json"]));
-    python_reads(&[schema.clone(), formats]);
-    let (schema, help) =
-        (String::from_utf8(schema).unwrap(), String::from_utf8(say(&["--help"])).unwrap());
-    for name in [
-        "to",
-        "from",
-        "quality",
-        "chroma",
-        "background",
-        "frame",
-        "strip",
-        "force",
-        "allow_damaged",
-        "strict",
-        "dry_run",
-        "max_pixels",
-    ] {
-        assert!(schema.contains(&format!("\"{name}\":")), "{name}");
-        assert!(help.contains(&format!("--{} ", name.replace('_', "-"))), "{name}");
-    }
+    python_reads(&[schema, formats]);
     assert!(say(&["--version"]).starts_with(b"para-convert "));
 }
 

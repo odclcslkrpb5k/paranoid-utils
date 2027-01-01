@@ -4,8 +4,9 @@ use paranoid_pixels::{Channels, Raster, Size};
 
 use crate::fault::{Code, Fault};
 use crate::format::Format;
-use crate::notes::{Notes, orientation};
+use crate::notes::{Notes, has_any, orientation};
 use crate::picture::{Missing, Picture, room, whole};
+use crate::tiff::{EXIF, Tiff};
 
 /// What one picture may cost.
 #[derive(Clone, Copy, Debug)]
@@ -48,25 +49,25 @@ macro_rules! faults {
 }
 
 faults! {
-    paranoid_png: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
-    paranoid_jpeg: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
-    paranoid_gif: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
-    paranoid_webp: Truncated => Damaged, Corrupt(what) => Corrupt;
-    paranoid_avif: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
-    paranoid_heic: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
-    paranoid_jxl: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
-    paranoid_tiff: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
-    paranoid_bmp: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
-    paranoid_ico: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
-    paranoid_tga: Truncated => Damaged, Corrupt(what) => Corrupt;
-    paranoid_pnm: Truncated => Damaged, Corrupt(what) => Corrupt;
-    paranoid_qoi: Truncated => Damaged, Corrupt(what) => Corrupt;
-    paranoid_dds: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
-    paranoid_exr: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
-    paranoid_hdr: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
-    paranoid_psd: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported,
+    paranoid_png: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
+    paranoid_jpeg: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
+    paranoid_gif: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
+    paranoid_webp: Truncated => Corrupt, Corrupt(what) => Corrupt;
+    paranoid_avif: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
+    paranoid_heic: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
+    paranoid_jxl: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
+    paranoid_tiff: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
+    paranoid_bmp: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
+    paranoid_ico: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
+    paranoid_tga: Truncated => Corrupt, Corrupt(what) => Corrupt;
+    paranoid_pnm: Truncated => Corrupt, Corrupt(what) => Corrupt;
+    paranoid_qoi: Truncated => Corrupt, Corrupt(what) => Corrupt;
+    paranoid_dds: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
+    paranoid_exr: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
+    paranoid_hdr: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
+    paranoid_psd: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported,
         NoPicture => Unsupported;
-    paranoid_xcf: Truncated => Damaged, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
+    paranoid_xcf: Truncated => Corrupt, Corrupt(what) => Corrupt, Unsupported(what) => Unsupported;
     paranoid_raw: NotRaw => Corrupt, NoPreview => Unsupported, Preview(what) => Corrupt;
     paranoid_svg: NotSvg => Corrupt, NoSize => Unsupported, Encoding => Unsupported,
         NoFont => Unsupported;
@@ -113,7 +114,8 @@ pub(crate) fn decode(
         | Format::Raw
         | Format::Svg => {
             if frame.is_some_and(|frame| frame != 1) {
-                return Err(no_such_frame(1));
+                let message = "of this format only the first picture can be read";
+                return Err(Fault::new(Code::NoSuchFrame, message));
             }
             still(data, format, limits)
         }
@@ -167,7 +169,10 @@ fn still(data: &[u8], format: Format, limits: Limits) -> Result<Picture, Fault> 
             let image = paranoid_xcf::decode(data, own)?;
             let missing = missing!(image.missing);
             let (is_deeper, notes) = (info.depth > 8, Notes::of_profile(info.icc));
-            Ok(Picture { missing, is_deeper, notes, ..Picture::new(image.raster) })
+            // What GIMP calls them.
+            let tells_notes =
+                !has_any(data, &[b"gimp-metadata", b"exif-data", b"gimp-image-metadata"]);
+            Ok(Picture { missing, is_deeper, notes, tells_notes, ..Picture::new(image.raster) })
         }
         Format::Png
         | Format::Gif
@@ -211,7 +216,24 @@ fn jpeg(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
     })
 }
 
+/// A TIFF's density, in pixels for each metre.
+fn page_density(own: paranoid_tiff::Resolution) -> Option<(u32, u32)> {
+    // Metres of a unit, as a fraction: centimetres, or inches, which are meant where nothing is said.
+    let (units, metres) = match own.unit {
+        Some(3) => (100, 1),
+        None | Some(2) => (10_000, 254),
+        Some(_) => return None,
+    };
+    let of = |(above, below): (u32, u32)| {
+        let below = u64::from(below).saturating_mul(metres);
+        let above = u64::from(above).saturating_mul(units).saturating_add(below / 2);
+        above.checked_div(below).and_then(|own| u32::try_from(own).ok()).filter(|own| *own > 0)
+    };
+    of(own.x).zip(of(own.y))
+}
+
 fn tiff(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
+    let tiff = Tiff::new(data);
     let own = limits!(paranoid_tiff, limits);
     let info = paranoid_tiff::probe(data, own)?;
     let image = paranoid_tiff::decode(data, own)?;
@@ -219,9 +241,16 @@ fn tiff(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
         orientation: info.orientation,
         missing: cut(image.complete),
         is_deeper: info.bits > 8,
-        notes: Notes { icc: info.icc, xmp: info.xmp, ..Notes::default() },
-        // It may have EXIF, of which the decoder does not tell.
-        tells_notes: false,
+        count: tiff.map_or(1, Tiff::pages),
+        notes: Notes {
+            icc: info.icc,
+            xmp: info.xmp,
+            density: info.resolution.and_then(page_density),
+            ..Notes::default()
+        },
+        // The decoder does not tell of EXIF, which has a directory of its own.
+        tells_notes: tiff
+            .is_some_and(|own| own.first().and_then(|first| own.find(first, EXIF)).is_none()),
         ..Picture::new(image.raster)
     })
 }
@@ -236,7 +265,8 @@ fn psd(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
         is_deeper: info.depth > 8,
         is_from_inks: matches!(info.mode, Mode::Cmyk | Mode::Multichannel | Mode::Duotone),
         notes: Notes::of_profile(info.icc),
-        tells_notes: false,
+        // The numbers of these in Photoshop's list of things beside the picture: 1058 and 1060.
+        tells_notes: !has_any(data, &[b"8BIM\x04\x22", b"8BIM\x04\x24"]),
         ..Picture::new(image.raster)
     })
 }
@@ -358,7 +388,9 @@ fn gif(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Fault
             },
         }))
     })?;
-    Ok(Picture { missing, count, ..Picture::new(raster) })
+    // An extension of this name holds XMP.
+    let tells_notes = !has_any(data, &[b"XMP DataXMP"]);
+    Ok(Picture { missing, count, tells_notes, ..Picture::new(raster) })
 }
 
 fn webp(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Fault> {
@@ -399,7 +431,7 @@ fn webp(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Faul
 
 /// A format whose decoder gives each picture of a film whole.
 macro_rules! film {
-    ($name:ident, $codec:ident, $decode:expr) => {
+    ($name:ident, $codec:ident, $decode:expr, $marks:expr) => {
         fn $name(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Fault> {
             let own = limits!($codec, limits);
             let info = $codec::probe(data, own)?;
@@ -421,16 +453,21 @@ macro_rules! film {
                 count,
                 is_deeper: info.depth > 8 || info.bright,
                 notes: Notes::of_profile($codec::profile(data, own)?.map(Into::into)),
-                tells_notes: false,
+                tells_notes: !has_any(data, $marks),
                 ..Picture::new(image.raster)
             })
         }
     };
 }
 
-film!(avif, paranoid_avif, paranoid_avif::decode);
-film!(heic, paranoid_heic, paranoid_heic::decode);
-film!(jxl, paranoid_jxl, |data, own| paranoid_jxl::decode(data, None, own));
+/// The kinds that EXIF and XMP have in the list of items of a file like HEIC.
+const ITEMS: &[&[u8]] = &[b"Exif", b"rdf+xml"];
+/// The boxes of JPEG XL that may hold them, the last packed.
+const BOXES: &[&[u8]] = &[b"Exif", b"xml ", b"brob"];
+
+film!(avif, paranoid_avif, paranoid_avif::decode, ITEMS);
+film!(heic, paranoid_heic, paranoid_heic::decode, ITEMS);
+film!(jxl, paranoid_jxl, |data, own| paranoid_jxl::decode(data, None, own), BOXES);
 
 /// The best picture of an icon, or one by its place in the file.
 fn ico(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Fault> {
@@ -487,7 +524,7 @@ fn composed(
     let mut is_whole = true;
     for number in 1..=frame {
         let Some(layer) = next()? else {
-            return Err(Fault::new(Code::Damaged, "the file ends before this picture"));
+            return Err(Fault::new(Code::Corrupt, "the file ends before this picture"));
         };
         is_whole &= layer.is_whole;
         let is_last = number == frame;
@@ -620,7 +657,7 @@ mod tests {
 
     #[test]
     fn a_picture_that_is_not_there_is_an_error() {
-        for (frame, code) in [(0, Code::NoSuchFrame), (3, Code::NoSuchFrame), (2, Code::Damaged)] {
+        for (frame, code) in [(0, Code::NoSuchFrame), (3, Code::NoSuchFrame), (2, Code::Corrupt)] {
             let mut one = Some(layer((0, 0), RED, 1, true, After::Stays));
             let error = composed((1, 1), frame, 2, || Ok(one.take())).unwrap_err();
             assert_eq!(error.code, code);

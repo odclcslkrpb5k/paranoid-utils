@@ -3,6 +3,7 @@
 use paranoid_pixels::Channels;
 
 use crate::format::Format;
+use crate::tiff::{ORIENTATION, SHORT, Tiff};
 
 /// As the file had it, but for what the decoder took off it. Profiles are not looked into beyond their kind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -127,38 +128,20 @@ pub(crate) fn orientation(exif: &[u8]) -> Option<u8> {
     u8::try_from(value).ok().filter(|known| (1..=8).contains(known))
 }
 
-/// Where the value of tag 0x0112 of the first directory is, and whether its lower byte comes first.
+/// Where the orientation's value is, and whether its lower byte comes first.
 fn orientation_place(exif: &[u8]) -> Option<(usize, bool)> {
-    /// The tag.
-    const ORIENTATION: u16 = 0x0112;
-    /// The type of a number of 16 bits.
-    const SHORT: u16 = 3;
-    /// An entry: its tag, its type, a count, and the value or where it is.
-    const ENTRY: usize = 12;
     /// What some files have before the TIFF data.
     const NAME: &[u8] = b"Exif\0\0";
     let before = if exif.starts_with(NAME) { NAME.len() } else { 0 };
-    let data = exif.get(before..)?;
-    let is_little = match data.first_chunk::<4>()? {
-        b"II*\0" => true,
-        b"MM\0*" => false,
-        _ => return None,
-    };
-    let short = |at: usize| {
-        let bytes = *data.get(at..)?.first_chunk::<2>()?;
-        Some(if is_little { u16::from_le_bytes(bytes) } else { u16::from_be_bytes(bytes) })
-    };
-    let place = *data.get(4..)?.first_chunk::<4>()?;
-    let place = if is_little { u32::from_le_bytes(place) } else { u32::from_be_bytes(place) };
-    let place = usize::try_from(place).ok()?;
-    let first = place.checked_add(2)?;
-    (0..usize::from(short(place)?)).find_map(|number| {
-        let entry = first.checked_add(number.checked_mul(ENTRY)?)?;
-        let is_it = short(entry)? == ORIENTATION && short(entry.checked_add(2)?)? == SHORT;
-        let value = entry.checked_add(8)?;
-        short(value)?;
-        is_it.then_some((value.checked_add(before)?, is_little))
-    })
+    let tiff = Tiff::new(exif.get(before..)?)?;
+    let (kind, at) = tiff.find(tiff.first()?, ORIENTATION)?;
+    tiff.short(at)?;
+    (kind == SHORT).then_some((at.checked_add(before)?, tiff.is_little))
+}
+
+/// Whether `data` has any of these pieces somewhere.
+pub(crate) fn has_any(data: &[u8], pieces: &[&[u8]]) -> bool {
+    pieces.iter().any(|piece| data.windows(piece.len()).any(|own| own == *piece))
 }
 
 #[cfg(test)]

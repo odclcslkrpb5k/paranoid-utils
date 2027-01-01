@@ -28,7 +28,7 @@ pub(crate) enum Code {
 }
 
 impl Code {
-    /// Every code, for the schema and for reading one back.
+    /// Every code, for `--formats --json`, `--schema` and for reading one back.
     pub(crate) const ALL: [Self; 18] = [
         Self::Usage,
         Self::InvalidJson,

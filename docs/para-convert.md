@@ -33,31 +33,31 @@ para-convert *.png -t jpeg -q 85 -o out/          # many files, into a folder
 curl -s "$url" | para-convert - -t png -o - > a.png
 para-convert photo.heic -o photo.jpg --json       # the same work, reported as JSON
 echo '{"input":"a.png","output":"a.jpg","quality":85}' | para-convert
-para-convert --formats --json                     # what can be read and written, and each option
-para-convert --schema                             # JSON Schema of request and answer
+para-convert --formats --json                     # what can be read and written, and the codes of warnings and errors
+para-convert --schema                             # JSON Schemas of request and answer, with every option
 ```
 
 | Option | JSON key | Meaning |
 |---|---|---|
 | `INPUT...`, `-` | `input` | files; `-` is media on standard input |
-| `-o`, `--output` | `output` | a file, a folder (exists, or ends in `/`), or `-` |
+| `-o`, `--output` | `output` | a file, a folder (one that exists, or a name that ends in `/`, which is made), or `-` |
 | `-t`, `--to` | `to` | format to write; default from the output's extension |
-| `--from` | `from` | format to read; default from content. TGA has no signature: extension or this |
+| `--from` | `from` | format to read, whatever the file holds; default from content, and for TGA, which has no signature, from the extension |
 | `-q`, `--quality` | `quality` | of a JPEG, 1 to 100; default 90 |
 | `--chroma` | `chroma` | colours of a JPEG: `full` (default) or `half` as fine, which is smaller and blurs coloured text |
 | `--background` | `background` | `#rrggbb` behind transparency where the target has none; default white |
-| `--frame` | `frame` | which frame of an animation or picture of an icon, from 1; default the first, with a warning if there are more |
+| `--frame` | `frame` | which frame of an animation or picture of an icon, from 1; by default the one that programs for still pictures show, with a warning if there are more |
 | `--strip` | `strip` | leave out EXIF and XMP (place, camera); the colour profile stays |
 | `--force` | `force` | replace an existing output |
 | `--allow-damaged` | `allow_damaged` | convert as much of a damaged file as can be read |
 | `--strict` | `strict` | any loss (§5) is an error |
-| `--dry-run` | `dry_run` | check everything, write nothing |
+| `--dry-run` | `dry_run` | read and convert everything, write nothing |
 | `--max-pixels` | `max_pixels` | raise or lower the size limit |
 | `--jobs` | `jobs_at_once`, beside `jobs` | files converted at once; default the number of processors |
 | `--json` | | report as JSON |
 
 An option the target format has no use for (`-q` with PNG) is an error, never ignored. One table in the
-code describes each option; arguments, JSON keys, `--help`, `--formats` and `--schema` all come from it, so
+code describes each option; arguments, JSON keys, `--help` and `--schema` all come from it, so
 they cannot disagree (Eliminate).
 
 ## 3. JSON
@@ -71,7 +71,7 @@ a terminal.
 |---|---|---|
 | `--help`, `--version` | anything | plain text, as asked |
 | no input named | not a terminal | **JSON mode**: the request is read from standard input |
-| no input named | a terminal | short usage, exit 2 |
+| no input named | a terminal | a line that names `--help`, exit 2 |
 | inputs named | anything | the arguments are the request; standard input is not read unless one is `-` |
 | `--json` | anything | as the rows above, answer in JSON |
 | arguments that do not parse | not a terminal | the error is JSON: when in doubt, JSON |
@@ -120,8 +120,9 @@ and `"input_lossy": true`.
 - **Each file is converted in a confined child process** (§4), this same program started again. A panic, an abort when memory
   runs out, or the kernel killing it takes the child; the parent reports `converter_crashed` for that file and
   goes on with the rest. In one process, a failed allocation in Rust aborts and leaves half an answer or none.
-- What remains: the parent itself being killed, or standard output being closed. Nobody can answer then, and
-  the exit status is not 0.
+- What remains: the parent itself being killed, or standard output being a broken pipe or a full disk. Nobody can answer then,
+  and the exit status is not 0. (Started with standard output *closed*, which no shell does unasked, a Rust program writes to
+  `/dev/null` and cannot tell.)
 
 Exit status, in both modes: **0** all converted, **1** at least one failed, **2** the request was wrong and
 nothing was touched.
@@ -158,8 +159,15 @@ Files:
 | more colours than a GIF has | reduced, warn | error |
 | a colour profile, EXIF or XMP | dropped, warn | error |
 | CMYK | approximate RGB, warn | error |
-| frames of an animation, other pictures of an icon | the first, warn; `--frame 1` says it is meant, and is silent | error |
-| **rest of a damaged file** | **error that names `--allow-damaged`** | error |
+| frames of an animation, other pictures of an icon, pages of a TIFF | the one that programs for still pictures show, warn; `--frame` says which is meant, and is silent | error |
+| EXIF or XMP that is there and cannot be read yet: HEIC, AVIF, JPEG XL, TIFF, PSD, XCF, raw, GIF | not in the output, warn | error |
+| what a decoder does not support, such as text in SVG | left out, warn | error |
+| **rest of a damaged file** | **error that names `--allow-damaged`**, with which it is a warning | error |
+
+Mostly the picture shown by default is the first. An icon gives its largest, and an animated PNG or HEIC may have a picture of its own for
+this, so there `--frame 1` can be another.
+
+A file of which nothing can be read is `corrupt`, and `--allow-damaged` does not help it.
 
 A damaged file is the exception, since what is missing cannot be got by asking again with another option.
 
@@ -190,7 +198,7 @@ crates/confine   what the child gives up before it reads: limits and the system-
 crates/convert   para-convert: options, requests, formats, losses, the two processes
 ```
 
-- `json` and the parts that read files' metadata carry the appendix's no-panic lint block. `unsafe` is forbidden
+- The appendix's no-panic lints hold for the whole workspace, and `json` carries the block itself as well. `unsafe` is forbidden
   everywhere but in `confine`, which calls three functions of the C library that Rust programs are linked with anyway.
 - **Dependencies linked in: paranoid-codecs, at one full commit, and nothing else.** No serde, no clap. Tests
   only: `proptest`, as in the whole family.
@@ -199,10 +207,10 @@ crates/convert   para-convert: options, requests, formats, losses, the two proce
 - HEIC is always built in: releases are to have it, and a build without it would be one more to check. HEVC is under
   patents, which is for whoever distributes to weigh.
 - Gate: the standard's `starters/rust`, in Docker, with plants, panic sites and test floors, run by GitHub on
-  every push. Fuzzed: JSON, the argument parser, the whole conversion.
+  `main`, on sessions' branches, and every day. To be fuzzed: JSON, the argument parser, the whole conversion (§9).
 - The promises above are tested as properties, from outside, on the built program: any bytes at all on standard
   input give one valid JSON object, judged by a JSON parser that is not ours (Python's, in the test image); and
-  the same with a child that panics, aborts and is killed.
+  a child that aborts or is killed is told of.
 
 ## 8. Installing
 
@@ -232,7 +240,9 @@ Still missing from step 2:
 
 - **Text in SVG is left out**, with the warning `left_out`: the child can open no fonts. The parent has to hand them over.
 - **SVG compressed with gzip** is not recognised.
-- **EXIF and XMP of HEIC, AVIF and JPEG XL** cannot be read yet: paranoid-codecs was asked. A warning says so.
+- **EXIF and XMP of HEIC, AVIF, JPEG XL, TIFF, PSD, XCF and raw, and XMP of GIF** cannot be read yet: paranoid-codecs was asked for the first
+  ones. A warning says so where there seem to be any.
+- **A panic in the child** is caught and told of by the code, and no test makes one.
 - **Fuzzing**, and failing each system call of the writing of files once (TS-25). So far files damaged by lot were tried by
   hand: 20,100 on 2027-01-01, with no crash.
 - **Threads for one large picture.** Several files are converted at once, one by one processor each.
@@ -240,7 +250,8 @@ Still missing from step 2:
 ## 10. Decided by the owner (2027-01-01)
 
 1. EXIF is kept by default, place included.
-2. An animation into a still format takes the first frame, with a warning; `--frame 1` avoids the warning.
+2. An animation into a still format takes the first frame, with a warning; `--frame 1` avoids the warning. (§5 says where the picture
+   shown by default is not the first.)
 3. Releases are built and published by GitHub Actions.
 4. HEIC is on in release builds.
 5. The goals at the top, and their order.
