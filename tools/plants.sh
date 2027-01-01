@@ -42,3 +42,15 @@ plant_terminal_control() { sed -i "s/c if c.is_control() =>/c if c < ' ' =>/" "$
 plant_wrong_column() { sed -i 's/last.chars().count()/last.len()/' "$read"; }
 plant_endless_loop() { sed -i "s/^        self.run(|byte| matches!(byte, b' ' .*/        while self.peek() == Some(b' ') {\n            std::hint::spin_loop();\n        }\n&/" "$read"; }
 plant_lost_test() { sed -i '/^fn escapes_stand_for_characters/,/^}/d' "$tests"; sed -i 'N;/^#\[test\]\n$/d;P;D' "$tests"; }
+
+confine=crates/confine/src/lib.rs
+filter=crates/confine/src/filter.rs
+
+plant_unsafe_elsewhere() { printf '\n#[expect(unsafe_code, reason = "planted")]\nfn planted() {}\n' >> "$lib"; }
+plant_memory_run_as_a_program() { sed -i 's/^const RUN: u32 = 4;/const RUN: u32 = 8;/' "$filter"; }
+plant_other_processor() { sed -i 's/code: EQUAL, holds: 1, fails: 0/code: EQUAL, holds: 1, fails: 1/' "$filter"; }
+plant_no_filter() { sed -i 's/    steps.push(answer(KILL));/    steps.push(answer(ALLOW));/' "$filter"; }
+plant_no_memory_limit() { sed -i 's/RLIMIT_AS, limits.memory/RLIMIT_AS, limits.memory.saturating_mul(1024)/' "$confine"; }
+plant_no_time_limit() { sed -i 's/RLIMIT_CPU, limits.seconds/RLIMIT_CPU, limits.seconds.saturating_mul(1024)/' "$confine"; }
+plant_no_output_limit() { sed -i 's/RLIMIT_FSIZE, limits.output/RLIMIT_FSIZE, limits.output.saturating_mul(1024)/' "$confine"; }
+plant_reading_anything() { sed -i 's/unless(call::READ, 4), load(FIRST), unless(0, 1)/unless(call::READ, 4), load(FIRST), unless(0, 0)/' "$filter"; }

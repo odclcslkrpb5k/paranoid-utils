@@ -18,6 +18,7 @@ There is nothing to install yet.
 
 | Crate | What it is |
 | --- | --- |
+| [`para-confine`](crates/confine) | what a process gives up before it reads a file: limits, and a system-call filter of its own. The one crate with `unsafe`, in four places |
 | [`para-json`](crates/json) | JSON, read strictly and within limits, and written so that it is always valid. Judged by Python's reader |
 
 ## Development

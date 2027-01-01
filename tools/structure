@@ -44,6 +44,10 @@ while IFS= read -r name; do
 done < <(awk '
   /^\[/ { deps = ($0 == "[workspace.dependencies]") }
   deps && /^[A-Za-z0-9_-]+ *=/ && !/[{,] *path *=/ { print $1 }' Cargo.toml)
+if git grep --untracked -n unsafe_code -- crates ':!crates/confine/src'; then
+  printf 'unsafe code is for crates/confine alone\n'
+  bad=1
+fi
 if ((bad)); then exit 1; fi
 printf 'every version is pinned and justified, and every crate accounted for\n'
 exit

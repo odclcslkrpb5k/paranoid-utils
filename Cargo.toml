@@ -11,6 +11,7 @@ publish = false
 
 # Every version is an exact `=` pin (TC-3), and a member only inherits them: tools/structure.
 [workspace.dependencies]
+para-confine = { path = "crates/confine" }
 para-json = { path = "crates/json" }
 # Tests only: properties of every parser (TS-16).
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
@@ -21,7 +22,8 @@ proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 # First, so that a misspelled or renamed lint fails the build instead of warning.
 unknown_lints = { level = "deny", priority = -100 }
 rust_2018_idioms = { level = "deny", priority = -1 }
-unsafe_code = "forbid"
+# crates/confine alone has any, each under an `#[expect]`: tools/structure.
+unsafe_code = "deny"
 unused_must_use = "deny"
 missing_debug_implementations = "deny"
 unreachable_pub = "deny"

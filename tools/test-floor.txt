@@ -1,2 +1,5 @@
+para-confine 2
+para-confine::bin/try-confined 0
+para-confine::confined 6
 para-json 0
 para-json::json 13

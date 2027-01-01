@@ -38,3 +38,11 @@ terminal_control|tests|what_is_read_is_written_the_same
 wrong_column|tests|a_fault_says_where_it_is
 endless_loop|tests|TIMEOUT .*space_and_a_byte_order_mark_mean_nothing
 lost_test|test floor|para-json::json has 12 tests and a floor of 13
+unsafe_elsewhere|structure|unsafe code is for crates/confine alone
+memory_run_as_a_program|tests|only_what_is_listed_is_allowed
+other_processor|tests|calls_as_on_another_processor_are_refused
+no_filter|tests|any_other_call_ends_it
+no_memory_limit|tests|memory_beyond_the_limit_is_refused_and_not_deadly
+no_time_limit|tests|it_cannot_run_for_ever
+no_output_limit|tests|it_cannot_fill_the_disk
+reading_anything|tests|any_other_call_ends_it
