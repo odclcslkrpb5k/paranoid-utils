@@ -1,0 +1,318 @@
+//! The confined half: reads a file from standard input, writes the picture to standard output and a
+//! report to standard error. It opens nothing and is told no name.
+
+use std::ffi::OsString;
+use std::io::{self, Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::process::ExitCode;
+
+use para_confine::confine;
+use para_json::{Object, Value};
+
+use crate::decode::decode;
+use crate::encode::encode;
+use crate::fault::{Code, Fault};
+use crate::format::{Format, is_inks};
+use crate::options::{CHOICES, Settings};
+use crate::picture::{Picture, flattened, is_transparent, upright, without_inks};
+
+/// The first argument of a program that is to be the confined half.
+pub(crate) const ROLE: &str = "--confined-child";
+
+/// What is put behind transparency if nobody says.
+const WHITE: [u8; 3] = [u8::MAX; 3];
+
+/// What the child says of a file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Report {
+    pub(crate) from: Option<Format>,
+    pub(crate) size: Option<(u32, u32)>,
+    pub(crate) bytes_in: u64,
+    pub(crate) bytes_out: u64,
+    /// A code for each loss, and a sentence.
+    pub(crate) warnings: Vec<(String, String)>,
+    pub(crate) fault: Option<Fault>,
+}
+
+/// The codes of warnings. Each is a loss, or a thing the decoder could not do.
+pub(crate) const WARNINGS: [(&str, &str); 9] = [
+    ("alpha_flattened", "transparency was put on a colour"),
+    ("depth_reduced", "samples finer than 8 bits, or brighter than white, were reduced"),
+    ("colours_approximate", "inks were made into colours by a rule of thumb"),
+    ("profile_dropped", "the colour profile is not in the output"),
+    ("exif_dropped", "EXIF is not in the output"),
+    ("xmp_dropped", "XMP is not in the output"),
+    (
+        "notes_unknown",
+        "this format's EXIF and XMP, if any, cannot be read yet, and are not in the output",
+    ),
+    ("frames_dropped", "only one of the file's pictures was converted"),
+    ("left_out", "something in the file is not supported, and was left out"),
+];
+
+impl Report {
+    fn warn(&mut self, code: &str, is_so: bool) {
+        if let Some((code, message)) = WARNINGS.iter().find(|(own, _)| is_so && *own == code) {
+            self.warnings.push(((*code).to_owned(), (*message).to_owned()));
+        }
+    }
+
+    pub(crate) fn to_json(&self) -> Object {
+        let warnings = self.warnings.iter().map(|(code, message)| {
+            Object::new().with("code", code.as_str()).with("message", message.as_str()).into()
+        });
+        let side = |which: fn((u32, u32)) -> u32| self.size.map(which);
+        Object::new()
+            .with("from", self.from.map(Format::name))
+            .with("width", side(|(width, _)| width))
+            .with("height", side(|(_, height)| height))
+            .with("bytes_in", self.bytes_in)
+            .with("bytes_out", self.bytes_out)
+            .with("warnings", warnings.collect::<Vec<Value>>())
+            .with("error", self.fault.as_ref().map(Fault::to_json))
+    }
+
+    /// Reads a report back. The child had a stranger's file, so nothing it says is taken on trust:
+    /// what is not a report is `None`.
+    pub(crate) fn from_json(text: &[u8]) -> Option<Self> {
+        let limits = para_json::Limits { depth: 4, ..para_json::Limits::default() };
+        let Value::Object(object) = para_json::parse(text, limits).ok()? else { return None };
+        let number = |name: &str| match object.get(name) {
+            Some(Value::Number(number)) => number.as_u64(),
+            _ => None,
+        };
+        let side = |name: &str| number(name).and_then(|side| u32::try_from(side).ok());
+        let from = match object.get("from")? {
+            Value::String(name) => Some(Format::named(name)?),
+            Value::Null => None,
+            Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => return None,
+        };
+        let Value::Array(warnings) = object.get("warnings")? else { return None };
+        let warnings = warnings.iter().map(|warning| {
+            let Value::Object(warning) = warning else { return None };
+            let Some(Value::String(code)) = warning.get("code") else { return None };
+            // In our words, not in the child's.
+            let (code, message) = WARNINGS.iter().find(|(own, _)| own == code)?;
+            Some(((*code).to_owned(), (*message).to_owned()))
+        });
+        let error = object.get("error")?;
+        let fault = if *error == Value::Null { None } else { Some(Fault::from_json(error)?) };
+        Some(Self {
+            from,
+            size: side("width").zip(side("height")),
+            bytes_in: number("bytes_in")?,
+            bytes_out: number("bytes_out")?,
+            warnings: warnings.collect::<Option<_>>()?,
+            fault,
+        })
+    }
+}
+
+/// Memory beside the picture's own, in bytes: the file, the program, and tables of decoders.
+const MEMORY: u64 = 1 << 30;
+/// Memory for each pixel allowed, in bytes: two pictures of RGBA at 8 bits while one is made from the
+/// other, and the same again for the 16-bit planes that video-like formats decode into.
+const MEMORY_A_PIXEL: u64 = 16;
+/// Output beside the samples, in bytes.
+const OUTPUT: u64 = 1 << 20;
+/// Output for each pixel, in bytes: RGBA.
+const OUTPUT_A_PIXEL: u64 = 4;
+/// Processor time, in seconds: several times what the work allowed to the decoders takes.
+const SECONDS: u64 = 300;
+
+fn limits(settings: &Settings) -> para_confine::Limits {
+    let pixels = settings.limits().pixels;
+    para_confine::Limits {
+        memory: pixels.saturating_mul(MEMORY_A_PIXEL).saturating_add(MEMORY),
+        output: pixels.saturating_mul(OUTPUT_A_PIXEL).saturating_add(OUTPUT),
+        seconds: SECONDS,
+    }
+}
+
+/// The child's whole run. Its argument is the settings, in JSON.
+pub(crate) fn run(settings: Option<&OsString>) -> ExitCode {
+    let settings = settings.and_then(|text| text.to_str()).and_then(read_settings);
+    let mut report = Report::default();
+    let result = match settings {
+        None => Err(Fault::new(Code::ConverterCrashed, "the settings cannot be read")),
+        Some(settings) => confine(limits(&settings))
+            .map_err(|error| Fault::new(Code::NotConfined, error.to_string()))
+            .and_then(|()| {
+                let work = AssertUnwindSafe(|| convert(&settings, &mut report));
+                catch_unwind(work).unwrap_or_else(|_panic| {
+                    let message = "the converter has a fault, and stopped";
+                    Err(Fault::new(Code::ConverterCrashed, message))
+                })
+            }),
+    };
+    report.fault = result.err();
+    let is_told = write!(io::stderr(), "{}", report.to_json()).is_ok();
+    if is_told && report.fault.is_none() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+fn read_settings(text: &str) -> Option<Settings> {
+    let value = para_json::parse(text.as_bytes(), para_json::Limits::default()).ok()?;
+    let Value::Object(object) = value else { return None };
+    let mut settings = Settings::default();
+    for (name, value) in object.iter() {
+        let choice = CHOICES.iter().find(|choice| choice.name == name)?;
+        settings.set(choice, value).ok()?;
+    }
+    Some(settings)
+}
+
+fn convert(settings: &Settings, report: &mut Report) -> Result<(), Fault> {
+    let data = input(settings)?;
+    report.bytes_in = u64::try_from(data.len()).unwrap_or(u64::MAX);
+    let to = settings.to.ok_or_else(|| Fault::new(Code::Format, "no format to write"))?;
+    let format = match settings.from {
+        // TGA has no mark, and may only be what the file's name says: what it holds is believed first.
+        None | Some(Format::Tga) => Format::of(&data).or(settings.from),
+        named => named,
+    };
+    let format = format.ok_or_else(|| {
+        Fault::new(
+            Code::UnknownInput,
+            "this is no picture in a format that is known; see --formats",
+        )
+    })?;
+    report.from = Some(format);
+    let picture = decode(&data, format, settings.frame, settings.limits())?;
+    drop(data);
+    check(settings, &picture)?;
+    warn(settings, to, &picture, report);
+    if let (true, Some((_, message))) = (settings.strict == Some(true), report.warnings.first()) {
+        return Err(Fault::new(Code::Loss, message.as_str()));
+    }
+    let raster = upright(without_inks(picture.raster)?, picture.orientation)?;
+    let raster = if to.holds_alpha() {
+        raster
+    } else {
+        flattened(raster, settings.background.unwrap_or(WHITE))?
+    };
+    report.size = Some((raster.size().width(), raster.size().height()));
+    let encoded = encode(&raster, to)?;
+    if settings.dry_run != Some(true) {
+        let mut out = io::stdout().lock();
+        out.write_all(encoded.head.as_bytes())
+            .and_then(|()| out.write_all(encoded.body))
+            .and_then(|()| out.flush())
+            .map_err(|error| Fault::new(Code::OutputUnwritable, error.to_string()))?;
+        report.bytes_out = encoded.length();
+    }
+    Ok(())
+}
+
+/// All of standard input, up to what memory there is for it.
+fn input(settings: &Settings) -> Result<Vec<u8>, Fault> {
+    /// What is read at once.
+    const PIECE: usize = 1 << 20;
+    // No sound file is longer than its pixels at 16 bytes each, and it must leave room to decode.
+    let most =
+        settings.limits().pixels.saturating_mul(MEMORY_A_PIXEL / 2).saturating_add(MEMORY / 2);
+    let mut from = io::stdin().lock().take(most.saturating_add(1));
+    let mut data: Vec<u8> = Vec::new();
+    loop {
+        // Asked for first, as what reads to the end would end the process where there is none.
+        data.try_reserve(PIECE).map_err(|_too_much| {
+            Fault::new(Code::TooLarge, "the file is larger than memory allows")
+        })?;
+        let read = from
+            .by_ref()
+            .take(u64::try_from(PIECE).unwrap_or(u64::MAX))
+            .read_to_end(&mut data)
+            .map_err(|error| Fault::new(Code::InputUnreadable, error.to_string()))?;
+        if u64::try_from(data.len()).unwrap_or(u64::MAX) > most {
+            return Err(Fault::new(Code::TooLarge, "the file is larger than the limits allow"));
+        }
+        if read == 0 {
+            return Ok(data);
+        }
+    }
+}
+
+/// Refuses what is missing unless it was allowed.
+fn check(settings: &Settings, picture: &Picture) -> Result<(), Fault> {
+    if settings.allow_damaged == Some(true) {
+        return Ok(());
+    }
+    if picture.missing.is_damaged {
+        let message = "the file is damaged; --allow-damaged converts what can be read of it";
+        return Err(Fault::new(Code::Damaged, message));
+    }
+    if picture.missing.is_limited {
+        let message = "some of the picture is over the limits; --allow-damaged converts the rest";
+        return Err(Fault::new(Code::TooLarge, message));
+    }
+    Ok(())
+}
+
+fn warn(settings: &Settings, to: Format, picture: &Picture, report: &mut Report) {
+    let is_kept = settings.strip != Some(true);
+    report.warn("frames_dropped", picture.count > 1 && settings.frame.is_none());
+    report.warn("alpha_flattened", !to.holds_alpha() && is_transparent(&picture.raster));
+    report.warn("depth_reduced", picture.is_deeper);
+    let is_from_inks = picture.is_from_inks || is_inks(picture.raster.channels());
+    report.warn("colours_approximate", is_from_inks);
+    // No format that is written yet holds any of these.
+    report.warn("profile_dropped", picture.has_profile);
+    report.warn("exif_dropped", is_kept && picture.has_exif);
+    report.warn("xmp_dropped", is_kept && picture.has_xmp);
+    report.warn("notes_unknown", is_kept && !picture.tells_notes);
+    report.warn("left_out", picture.missing.is_left_out);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Report, WARNINGS};
+    use crate::fault::{Code, Fault};
+    use crate::format::Format;
+
+    #[test]
+    fn a_report_is_read_back_as_it_was_told() {
+        let mut report = Report {
+            from: Some(Format::Heic),
+            size: Some((1, u32::MAX)),
+            bytes_in: u64::MAX,
+            bytes_out: 0,
+            ..Report::default()
+        };
+        for (code, _) in WARNINGS {
+            report.warn(code, true);
+            report.warn(code, false);
+        }
+        assert_eq!(report.warnings.len(), WARNINGS.len());
+        for code in Code::ALL {
+            report.fault = Some(Fault::new(code, "why"));
+            let text = report.to_json().to_string();
+            assert_eq!(Report::from_json(text.as_bytes()).as_ref(), Some(&report));
+        }
+        let none = Report::default();
+        assert_eq!(Report::from_json(none.to_json().to_string().as_bytes()), Some(none));
+    }
+
+    /// A child that a hostile file took over could send anything.
+    #[test]
+    fn what_is_no_report_is_not_believed() {
+        let sound = Report { from: Some(Format::Png), ..Report::default() }.to_json().to_string();
+        for (from, to) in [
+            ("{", ""),
+            ("\"png\"", "\"nonsense\""),
+            ("\"png\"", "7"),
+            ("\"bytes_in\":0", "\"bytes_in\":-1"),
+            ("\"bytes_out\":0", "\"bytes\":0"),
+            ("\"warnings\":[]", "\"warnings\":[{\"code\":\"nonsense\"}]"),
+            ("\"warnings\":[]", "\"warnings\":{}"),
+            ("\"error\":null", "\"error\":7"),
+            ("\"error\":null", "\"error\":{\"code\":\"nonsense\",\"message\":\"\"}"),
+        ] {
+            assert!(sound.contains(from), "{from}");
+            assert_eq!(Report::from_json(sound.replacen(from, to, 1).as_bytes()), None, "{to}");
+        }
+        // A warning that is known is given in our words.
+        let lying = "{\"code\":\"left_out\",\"message\":\"\\u001b[2J\"}";
+        let report = sound.replace("\"warnings\":[]", &format!("\"warnings\":[{lying}]"));
+        let report = Report::from_json(report.as_bytes()).unwrap();
+        assert!(report.warnings.iter().all(|(_, message)| message.starts_with("something in")));
+    }
+}

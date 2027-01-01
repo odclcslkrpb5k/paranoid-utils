@@ -5,7 +5,12 @@ justified here (TC-7).
 
 ## In the programs
 
-None.
+From outside the paranoid family: none.
+
+From [paranoid-codecs](https://github.com/odclcslkrpb5k/paranoid-codecs), the same owner's, at one commit, for `para-convert`:
+`paranoid-avif`, `paranoid-bmp`, `paranoid-dds`, `paranoid-exr`, `paranoid-gif`, `paranoid-hdr`, `paranoid-heic`, `paranoid-ico`, `paranoid-jpeg`, `paranoid-jxl`, `paranoid-pixels`, `paranoid-png`, `paranoid-pnm`, `paranoid-psd`, `paranoid-qoi`, `paranoid-raw`, `paranoid-svg`, `paranoid-tga`, `paranoid-tiff`, `paranoid-webp`, `paranoid-xcf`.
+They have no dependencies, no `unsafe` and no panics that their gate does not list. HEIC is always built in: this program's only
+user decided that releases have it (2027-01-01), and a second build without it would be one more thing to check.
 
 ## In tests only
 

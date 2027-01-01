@@ -1,0 +1,353 @@
+//! The half that opens files and never looks inside them.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+
+use crate::child::{ROLE, Report};
+use crate::fault::{Code, Fault};
+use crate::format::Format;
+use crate::options::Settings;
+use crate::request::{Job, Place, Request};
+
+/// `O_NONBLOCK` and `O_NOCTTY` on x86-64 (`asm-generic/fcntl.h`): to open a pipe that nobody writes to
+/// does not wait, and a terminal does not become ours.
+const OPEN_FLAGS: i32 = 0o4000 | 0o400;
+/// The longest report that is read, in bytes. A true one is a few hundred.
+const LONGEST_REPORT: u64 = 1 << 16;
+
+/// A job whose places and formats are settled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Planned {
+    pub(crate) input: Place,
+    pub(crate) output: Place,
+    pub(crate) settings: Settings,
+}
+
+/// Settles every job. Nothing is touched if one of them makes no sense.
+pub(crate) fn plan(request: Request) -> Result<Vec<Planned>, Fault> {
+    let mut planned = Vec::new();
+    let mut taken = BTreeSet::new();
+    let (mut reads_standard, mut writes_standard) = (false, false);
+    for job in request.jobs {
+        let job = settle(job)?;
+        let is_again = match &job.output {
+            Place::File(path) => !taken.insert(path.clone()),
+            Place::Standard => std::mem::replace(&mut writes_standard, true),
+        };
+        if is_again {
+            let message = format!("two files would be written to {}", shown(&job.output));
+            return Err(Fault::new(Code::InvalidRequest, message));
+        }
+        if job.input == Place::Standard && std::mem::replace(&mut reads_standard, true) {
+            return Err(Fault::new(Code::InvalidRequest, "standard input can be read only once"));
+        }
+        planned.push(job);
+    }
+    Ok(planned)
+}
+
+pub(crate) fn shown(place: &Place) -> String {
+    match place {
+        Place::File(path) => path.to_string_lossy().into_owned(),
+        Place::Standard => "-".to_owned(),
+    }
+}
+
+fn settle(job: Job) -> Result<Planned, Fault> {
+    let Job { input, output, mut settings } = job;
+    let wrong = |message: String| Fault::new(Code::InvalidRequest, message);
+    let extension = |path: &Path| path.extension().and_then(|own| own.to_str()).map(str::to_owned);
+    let folder = match &output {
+        Some(Place::File(path)) => {
+            path.is_dir() || path.as_os_str().as_encoded_bytes().ends_with(b"/")
+        }
+        Some(Place::Standard) => false,
+        None => true,
+    };
+    if let (None, false, Some(Place::File(path))) = (settings.to, folder, &output) {
+        settings.to = extension(path).and_then(|own| Format::named(&own));
+    }
+    let to = settings
+        .to
+        .ok_or_else(|| wrong(format!("{}: say which format to write, with --to", shown(&input))))?;
+    if !to.is_written() {
+        return Err(wrong(format!("{} cannot be written yet; see --formats", to.name())));
+    }
+    let output = match (output, &input) {
+        (output, Place::File(input)) if folder => {
+            let extension = to.facts().and_then(|facts| facts.extensions.first().copied());
+            let named = input.with_extension(extension.unwrap_or_default());
+            let name = named
+                .file_name()
+                .ok_or_else(|| wrong(format!("{} is no file", input.to_string_lossy())))?;
+            match output {
+                Some(Place::File(folder)) => Place::File(folder.join(name)),
+                _ => Place::File(named),
+            }
+        }
+        (Some(output), _) if !folder => output,
+        _ => {
+            return Err(wrong(
+                "say where to write what comes from standard input, with --output".into(),
+            ));
+        }
+    };
+    if let (None, Place::File(path)) = (settings.from, &input) {
+        // Believed only where the file itself does not tell.
+        settings.from =
+            extension(path).and_then(|own| Format::named(&own)).filter(|from| *from == Format::Tga);
+    }
+    Ok(Planned { input, output, settings })
+}
+
+/// Converts all of them, some at once, and hands each to `done` with its place among them as it is over.
+pub(crate) fn convert_all(
+    jobs: &[Planned],
+    at_once: Option<usize>,
+    mut done: impl FnMut(usize, Report),
+) {
+    let usual = || thread::available_parallelism().map_or(1, usize::from);
+    let workers = at_once.unwrap_or_else(usual).min(jobs.len());
+    let next = AtomicUsize::new(0);
+    let work = |tell: &dyn Fn(usize, Report)| {
+        loop {
+            let number = next.fetch_add(1, Ordering::Relaxed);
+            let Some(job) = jobs.get(number) else { break };
+            tell(number, convert(job));
+        }
+    };
+    thread::scope(|scope| {
+        let (tell, told) = mpsc::channel();
+        for _ in 1..workers {
+            let tell = tell.clone();
+            let work = &work;
+            let own = move || {
+                work(&|number, report| {
+                    // Nobody listens only once this function is being left by a panic.
+                    drop(tell.send((number, report)));
+                });
+            };
+            // With fewer threads than wished for it takes longer, and is the same.
+            if thread::Builder::new().spawn_scoped(scope, own).is_err() {
+                break;
+            }
+        }
+        // This thread works too, so that one file needs no other.
+        work(&|number, report| drop(tell.send((number, report))));
+        drop(tell);
+        for (number, report) in told {
+            done(number, report);
+        }
+    });
+}
+
+fn failed(fault: Fault) -> Report {
+    Report { fault: Some(fault), ..Report::default() }
+}
+
+fn convert(job: &Planned) -> Report {
+    let input = match open(&job.input) {
+        Ok(input) => input,
+        Err(fault) => return failed(fault),
+    };
+    let is_dry = job.settings.dry_run == Some(true);
+    let is_forced = job.settings.force == Some(true);
+    match &job.output {
+        Place::Standard if is_dry => child(job, input, Stdio::null()),
+        Place::Standard => child(job, input, Stdio::inherit()),
+        Place::File(path) => {
+            if !is_forced && fs::symlink_metadata(path).is_ok() {
+                return failed(exists(path));
+            }
+            if is_dry {
+                return child(job, input, Stdio::null());
+            }
+            let (temporary, file) = match Temporary::beside(path) {
+                Ok(made) => made,
+                Err(error) => return failed(unwritable(path, &error)),
+            };
+            let own = match file.try_clone() {
+                Ok(own) => own,
+                Err(error) => return failed(unwritable(path, &error)),
+            };
+            let mut report = child(job, input, own.into());
+            if report.fault.is_none() {
+                report.fault = publish(temporary, &file, path, is_forced).err();
+            }
+            report
+        }
+    }
+}
+
+fn exists(path: &Path) -> Fault {
+    let message = format!("{} exists; --force replaces it", path.to_string_lossy());
+    Fault::new(Code::OutputExists, message)
+}
+
+fn unwritable(path: &Path, error: &io::Error) -> Fault {
+    Fault::new(Code::OutputUnwritable, format!("{}: {error}", path.to_string_lossy()))
+}
+
+fn open(input: &Place) -> Result<Stdio, Fault> {
+    let Place::File(path) = input else { return Ok(Stdio::inherit()) };
+    let wrong = |why: String| {
+        Fault::new(Code::InputUnreadable, format!("{}: {why}", path.to_string_lossy()))
+    };
+    let file = OpenOptions::new().read(true).custom_flags(OPEN_FLAGS).open(path);
+    let file = file.map_err(|error| wrong(error.to_string()))?;
+    let about = file.metadata().map_err(|error| wrong(error.to_string()))?;
+    if about.is_file() { Ok(file.into()) } else { Err(wrong("not a regular file".to_owned())) }
+}
+
+/// Runs the confined half on one file.
+fn child(job: &Planned, input: Stdio, output: Stdio) -> Report {
+    let crashed = |why: String| failed(Fault::new(Code::ConverterCrashed, why));
+    // This very program, even if another has taken its name since.
+    let started = Command::new("/proc/self/exe")
+        .arg(ROLE)
+        .arg(job.settings.to_json().to_string())
+        .env_clear()
+        .stdin(input)
+        .stdout(output)
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut process = match started {
+        Ok(process) => process,
+        Err(error) => return crashed(format!("the converter did not start: {error}")),
+    };
+    let mut text = Vec::new();
+    let read = process.stderr.take().map(|from| from.take(LONGEST_REPORT).read_to_end(&mut text));
+    let status = match process.wait() {
+        Ok(status) => status,
+        Err(error) => return crashed(format!("the converter was lost: {error}")),
+    };
+    let report = Report::from_json(&text).filter(|_| matches!(read, Some(Ok(_))));
+    match report {
+        // A success needs both: the word, and an end as it should be.
+        Some(report) if status.success() || report.fault.is_some() => report,
+        _ => failed(ended(status)),
+    }
+}
+
+/// Why a child ended that left no word.
+fn ended(status: ExitStatus) -> Fault {
+    // Signals, from `asm-generic/signal.h`.
+    /// What ends a process that used up its processor time.
+    const SIGKILL: i32 = 9;
+    /// What ends a process that wrote too long a file.
+    const SIGXFSZ: i32 = 25;
+    /// What ends a process that makes a forbidden call.
+    const SIGSYS: i32 = 31;
+    let crashed = |why: &str| Fault::new(Code::ConverterCrashed, why);
+    match status.signal() {
+        Some(SIGKILL) => {
+            Fault::new(Code::TooMuchWork, "the converter was stopped: too much time or memory")
+        }
+        Some(SIGXFSZ) => Fault::new(Code::TooLarge, "the output is larger than the limits allow"),
+        Some(SIGSYS) => crashed("the converter tried what it must not do, and was stopped"),
+        Some(number) => crashed(&format!("the converter was ended by signal {number}")),
+        None => crashed("the converter ended without a word"),
+    }
+}
+
+/// A file beside the one that is to be, removed unless it takes that one's place.
+struct Temporary(Option<PathBuf>);
+
+impl Temporary {
+    fn beside(path: &Path) -> io::Result<(Self, File)> {
+        /// How many names are tried. One is enough unless a run with our number was killed here.
+        const TRIES: u32 = 100;
+        static NUMBER: AtomicUsize = AtomicUsize::new(0);
+        let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
+        for _ in 0..TRIES {
+            let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+            let mut own = OsString::from(".");
+            own.push(name);
+            own.push(format!(".{}-{number}.tmp", std::process::id()));
+            let own = path.with_file_name(own);
+            match OpenOptions::new().write(true).create_new(true).open(&own) {
+                Ok(file) => return Ok((Self(Some(own)), file)),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(ErrorKind::AlreadyExists.into())
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            // If it cannot be removed it stays, under a name that says what it is.
+            drop(fs::remove_file(path));
+        }
+    }
+}
+
+/// Puts a whole file in its place, at once.
+fn publish(
+    mut temporary: Temporary,
+    file: &File,
+    path: &Path,
+    is_forced: bool,
+) -> Result<(), Fault> {
+    let wrong = |error: io::Error| {
+        let is_there = error.kind() == ErrorKind::AlreadyExists;
+        if is_there { exists(path) } else { unwritable(path, &error) }
+    };
+    file.sync_all().map_err(wrong)?;
+    let Some(own) = temporary.0.clone() else { return Ok(()) };
+    if is_forced {
+        // A link stays one, and what it leads to is replaced.
+        let target = fs::canonicalize(path).unwrap_or_else(|_absent| path.to_owned());
+        fs::rename(&own, target).map_err(wrong)?;
+        temporary.0 = None;
+        return Ok(());
+    }
+    match fs::hard_link(&own, path) {
+        Err(error) if error.kind() != ErrorKind::AlreadyExists => {
+            // A file system without links: the name is taken first, which fails if it is there, and the
+            // whole file then put over it.
+            OpenOptions::new().write(true).create_new(true).open(path).map_err(wrong)?;
+            fs::rename(&own, path).map_err(|error| {
+                drop(fs::remove_file(path));
+                wrong(error)
+            })?;
+            temporary.0 = None;
+            Ok(())
+        }
+        linked => linked.map_err(wrong),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    use super::{Code, ended};
+
+    #[test]
+    fn a_child_that_left_no_word_is_told_by_how_it_ended() {
+        // A wait status is the signal, or the exit status times 256.
+        for (status, code) in [
+            (9, Code::TooMuchWork),
+            (25, Code::TooLarge),
+            (31, Code::ConverterCrashed),
+            (6, Code::ConverterCrashed),
+            (0, Code::ConverterCrashed),
+            (256, Code::ConverterCrashed),
+        ] {
+            assert_eq!(ended(ExitStatus::from_raw(status)).code, code, "{status}");
+        }
+    }
+}

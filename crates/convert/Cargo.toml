@@ -1,0 +1,38 @@
+[package]
+name = "para-convert"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+para-confine.workspace = true
+para-json.workspace = true
+paranoid-avif.workspace = true
+paranoid-bmp.workspace = true
+paranoid-dds.workspace = true
+paranoid-exr.workspace = true
+paranoid-gif.workspace = true
+paranoid-hdr.workspace = true
+paranoid-heic.workspace = true
+paranoid-ico.workspace = true
+paranoid-jpeg.workspace = true
+paranoid-jxl.workspace = true
+paranoid-pixels.workspace = true
+paranoid-png.workspace = true
+paranoid-pnm.workspace = true
+paranoid-psd.workspace = true
+paranoid-qoi.workspace = true
+paranoid-raw.workspace = true
+paranoid-svg.workspace = true
+paranoid-tga.workspace = true
+paranoid-tiff.workspace = true
+paranoid-webp.workspace = true
+paranoid-xcf.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

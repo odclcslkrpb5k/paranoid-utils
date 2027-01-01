@@ -41,9 +41,10 @@ step "plants still apply" prove-checks --applies-only
 step "format" cargo fmt --all --check
 step "clippy" clippy
 step "dependencies" tools/deny
-step "release build" cargo build --workspace --release --locked
 step "tests" cargo nextest run --workspace --locked --no-fail-fast
 step "test floor" rust-checks test-floor --workspace
+# After the tests: it takes the longest, and a bug planted for a test would wait for it.
+step "release build" cargo build --workspace --release --locked
 # After the tests: a planted bug often adds or removes a panic, and would stop here before its test.
 step "panic sites" panic-sites --check
 printf '\n== all checks passed\n'

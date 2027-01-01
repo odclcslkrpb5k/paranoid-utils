@@ -13,6 +13,28 @@ publish = false
 [workspace.dependencies]
 para-confine = { path = "crates/confine" }
 para-json = { path = "crates/json" }
+# The family's decoders of pictures, all at one commit.
+paranoid-avif = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-bmp = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-dds = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-exr = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-gif = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-hdr = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-heic = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-ico = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-jpeg = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-jxl = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-pixels = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-png = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-pnm = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-psd = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-qoi = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-raw = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-svg = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-tga = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-tiff = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-webp = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
+paranoid-xcf = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "9ce692fdc3e6c8acf5603fc85cf4279ac49ec443" }
 # Tests only: properties of every parser (TS-16).
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 
@@ -58,7 +80,14 @@ print_stdout = "deny"
 print_stderr = "deny"
 
 # Read only here: cargo ignores a member's profile.
+[profile.dev.package."*"]
+# Decoders that are not optimised take most of the tests' time.
+opt-level = 1
+
 [profile.release]
+# One unit, seen whole: the decoders are where the time goes.
+lto = "fat"
+codegen-units = 1
 # A wrong number becomes a panic that a boundary can contain (ER-7).
 overflow-checks = true
 panic = "unwind"

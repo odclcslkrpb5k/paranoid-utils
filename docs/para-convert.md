@@ -45,7 +45,7 @@ para-convert --schema                             # JSON Schema of request and a
 | `-o`, `--output` | `output` | a file, a folder (exists, or ends in `/`), or `-` |
 | `-t`, `--to` | `to` | format to write; default from the output's extension |
 | `--from` | `from` | format to read; default from content. TGA has no signature: extension or this |
-| `-q`, `--quality` | `quality` | 1 to 100, for formats that have it |
+| `-q`, `--quality` | `quality` | 1 to 100, for formats that have it. Comes with the first of them |
 | `--background` | `background` | `#rrggbb` behind transparency where the target has none; default white |
 | `--frame` | `frame` | which frame of an animation or picture of an icon, from 1; default the first, with a warning if there are more |
 | `--strip` | `strip` | leave out EXIF and XMP (place, camera); the colour profile stays |
@@ -54,7 +54,7 @@ para-convert --schema                             # JSON Schema of request and a
 | `--strict` | `strict` | any loss (§5) is an error |
 | `--dry-run` | `dry_run` | check everything, write nothing |
 | `--max-pixels` | `max_pixels` | raise or lower the size limit |
-| `--jobs` | `jobs_at_once` | files converted at once; default the number of processors |
+| `--jobs` | `jobs_at_once`, beside `jobs` | files converted at once; default the number of processors |
 | `--json` | | report as JSON |
 
 An option the target format has no use for (`-q` with PNG) is an error, never ignored. One table in the
@@ -185,17 +185,18 @@ copied tag set to 1, so no viewer turns the picture twice. **EXIF is kept by def
 
 ```
 crates/json      JSON reader and writer. Bytes in, values out; depth, size and count limited before spending
-crates/cli       what every CLI utility shares: argument table, text or JSON answers, exit codes, safe file writing
 crates/confine   what the child gives up before it reads: limits and the system-call filter
-crates/convert   para-convert: format registry, job planning, losses, orientation
+crates/convert   para-convert: options, requests, formats, losses, the two processes
 ```
 
 - `json` and the parts that read files' metadata carry the appendix's no-panic lint block. `unsafe` is forbidden
   everywhere but in `confine`, which calls three functions of the C library that Rust programs are linked with anyway.
 - **Dependencies linked in: paranoid-codecs, at one full commit, and nothing else.** No serde, no clap. Tests
   only: `proptest`, as in the whole family.
-- HEIC is behind a feature, off in a plain build and on in releases, as in the family's image viewer: HEVC is
-  under patents, which is for whoever distributes to weigh.
+- What every CLI utility will share (the option table, answers, safe writing of files) stays in `convert` until a second
+  utility shows what is really common.
+- HEIC is always built in: releases are to have it, and a build without it would be one more to check. HEVC is under
+  patents, which is for whoever distributes to weigh.
 - Gate: the standard's `starters/rust`, in Docker, with plants, panic sites and test floors, run by GitHub on
   every push. Fuzzed: JSON, the argument parser, the whole conversion.
 - The promises above are tested as properties, from outside, on the built program: any bytes at all on standard
@@ -219,13 +220,22 @@ replaced; written beside, then renamed. Two differences:
 
 ## 9. Order of work
 
-1. **Ground.** Workspace, gate, CI, `json` and its fuzzing.
-2. **Everything but encoding.** `cli`, every picture format read, planning, losses, child process, file writing,
-   `--dry-run`, `--formats`, `--schema`. Tested with a stand-in encoder in the tests.
-3. **Encoding and first release.** PNG, JPEG, GIF once they are on paranoid-codecs' `main`. Installer, release.
-4. **Animations** (GIF to and from APNG and WebP, as encoders allow), then resizing.
+1. **Ground.** Done: workspace, gate, CI, `json`, `confine`.
+2. **Everything but encoding.** Done but for what is listed below. PNM and PAM are written, a few words and the samples as
+   they are, so that the whole way can be used and tested.
+3. **Encoding and first release.** PNG, JPEG, GIF once they are on paranoid-codecs' `main`, and `--quality` with them. Installer,
+   release.
+4. **Accuracy.** Colour profiles, and samples of more than 8 bits where the decoder gives them.
+5. **Animations**, then resizing.
 
-Steps 1 and 2 wait for nobody.
+Still missing from step 2:
+
+- **Text in SVG is left out**, with the warning `left_out`: the child can open no fonts. The parent has to hand them over.
+- **SVG compressed with gzip** is not recognised.
+- **EXIF and XMP of HEIC, AVIF and JPEG XL** cannot be read yet: paranoid-codecs was asked. A warning says so.
+- **Fuzzing**, and failing each system call of the writing of files once (TS-25). So far files damaged by lot were tried by
+  hand: 20,100 on 2027-01-01, with no crash.
+- **Threads for one large picture.** Several files are converted at once, one by one processor each.
 
 ## 10. Decided by the owner (2027-01-01)
 

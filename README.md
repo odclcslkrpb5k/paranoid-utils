@@ -10,9 +10,24 @@ In this order, they aim to be **bulletproof** (a corrupt or malicious file is ha
 
 | Name | What it does | State |
 | --- | --- | --- |
-| `para-convert` | converts media files from one format to another, from arguments or a JSON request | being built: [plan](docs/para-convert.md) |
+| `para-convert` | converts media files from one format to another, from arguments or a JSON request | reads 20 kinds of pictures; writes PNM and PAM so far, as PNG, JPEG and GIF wait for their encoders: [plan](docs/para-convert.md) |
 
-There is nothing to install yet.
+There is no release to install yet.
+
+### para-convert
+
+```sh
+para-convert photo.heic -o photo.ppm           # the format comes from the name
+para-convert *.webp -t pam -o out/             # many files, into a folder
+echo '{"input":"a.psd","output":"a.pam"}' | para-convert
+```
+
+With no file named, it reads a request in JSON from standard input, and then it always answers with one JSON object, whatever it
+was sent. `--json` gives the same answer for arguments. `--help` lists the options, `--schema` describes a request, and
+`--formats --json` lists formats and the codes of warnings and errors. The exit status is 0 if all were converted, 1 if some were
+not, and 2 if the request was wrong and nothing was touched.
+
+Each file is read by a process of its own that can only read that file, write its output and say how it went.
 
 ## The crates
 

@@ -54,3 +54,20 @@ plant_no_memory_limit() { sed -i 's/RLIMIT_AS, limits.memory/RLIMIT_AS, limits.m
 plant_no_time_limit() { sed -i 's/RLIMIT_CPU, limits.seconds/RLIMIT_CPU, limits.seconds.saturating_mul(1024)/' "$confine"; }
 plant_no_output_limit() { sed -i 's/RLIMIT_FSIZE, limits.output/RLIMIT_FSIZE, limits.output.saturating_mul(1024)/' "$confine"; }
 plant_reading_anything() { sed -i 's/unless(call::READ, 4), load(FIRST), unless(0, 1)/unless(call::READ, 4), load(FIRST), unless(0, 0)/' "$filter"; }
+
+child=crates/convert/src/child.rs
+parent=crates/convert/src/parent.rs
+program=crates/convert/src/main.rs
+
+plant_child_not_confined() { sed -i 's/Some(settings) => confine(limits(&settings))/Some(settings) => Ok::<(), para_confine::Error>(drop(limits(\&settings)))/; /^use para_confine::confine;$/d' "$child"; }
+plant_parent_panics() { sed -i 's/^    let at_once = request.at_once;/    assert!(std::hint::black_box(request.jobs.is_empty()), "planted");\n&/; s/^    catch_unwind(work).unwrap_or_else(|_panic| {/    Ok::<_, ()>(work()).unwrap_or_else(|_panic| {/; s/^use std::panic::{AssertUnwindSafe, catch_unwind};/use std::panic::AssertUnwindSafe;/' "$program"; }
+plant_option_ignored() { sed -i 's/Key::Strict => self.strict.map(Value::from)/Key::Strict => self.strip.map(Value::from)/' crates/convert/src/options.rs; }
+plant_report_trusted() { sed -i 's/find(|(own, _)| own == code)/find(|(own, _)| own != code)/' "$child"; }
+plant_overwrites() { sed -i 's/if !is_forced \&\& fs::symlink_metadata(path).is_ok()/if !is_forced \&\& fs::symlink_metadata(path).is_err()/' "$parent"; }
+plant_leaves_temporary() { sed -i 's/^            drop(fs::remove_file(path));$/            drop(path);/' "$parent"; }
+plant_waits_for_a_pipe() { sed -i 's/^const OPEN_FLAGS: i32 = 0o4000 | 0o400;/const OPEN_FLAGS: i32 = 0o400;/' "$parent"; }
+plant_turned_the_wrong_way() { sed -i 's/^        6 => (true, false, true),/        6 => (true, true, false),/; s/^        8 => (true, true, false),/        8 => (true, false, true),/' crates/convert/src/picture.rs; }
+plant_damage_forgotten() { sed -i 's/^        is_whole \&= layer.is_whole;/        is_whole = layer.is_whole;/' crates/convert/src/decode.rs; }
+plant_damage_passed_over() { sed -i 's/^    if picture.missing.is_damaged {/    if picture.missing.is_damaged \&\& picture.count > 1 {/' "$child"; }
+plant_wrong_order() { sed -i 's/^            tell(number, convert(job));/            tell(jobs.len().saturating_sub(number).saturating_sub(1), convert(job));/' "$parent"; }
+plant_terminal_obeyed() { sed -i 's/if c.is_control() { char::REPLACEMENT_CHARACTER }/if c == char::MAX { char::REPLACEMENT_CHARACTER }/' "$program"; }

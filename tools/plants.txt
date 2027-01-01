@@ -5,6 +5,9 @@ uncounted: Cargo.lock
 quick-step: format > *.rs > rustfmt --check {changed}
 quick-step: format > rustfmt.toml > cargo fmt --all --check
 named-in: tests > *.rs
+places: child_not_confined > 2
+places: parent_panics > 3
+places: turned_the_wrong_way > 2
 
 unreviewed_tool|tool reviews|docs/tool-reviews.md has no "## 0{40}"
 inexact_pin|structure|not an exact pin: proptest
@@ -46,3 +49,15 @@ no_memory_limit|tests|memory_beyond_the_limit_is_refused_and_not_deadly
 no_time_limit|tests|it_cannot_run_for_ever
 no_output_limit|tests|it_cannot_fill_the_disk
 reading_anything|tests|any_other_call_ends_it
+child_not_confined|tests|the_child_is_confined_before_it_reads
+parent_panics|tests|whatever_is_sent_is_answered_with_one_json_object
+option_ignored|tests|every_option_is_set_and_given_back
+report_trusted|tests|what_is_no_report_is_not_believed
+overwrites|tests|what_exists_is_replaced_only_by_force
+leaves_temporary|tests|one_bad_file_does_not_stop_the_others_and_order_is_kept
+waits_for_a_pipe|tests|TIMEOUT .*what_is_no_regular_file_is_not_waited_for
+turned_the_wrong_way|tests|each_orientation_is_turned_upright
+damage_forgotten|tests|damage_is_told_of_every_later_picture
+damage_passed_over|tests|a_damaged_file_is_converted_only_if_that_was_asked_for
+wrong_order|tests|one_bad_file_does_not_stop_the_others_and_order_is_kept
+terminal_obeyed|tests|a_name_cannot_command_a_terminal
