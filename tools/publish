@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Puts a release on GitHub, and looks whether it is all there. Run by .github/workflows/check.yml for main,
+# once every check has passed. Needs `gh` and GH_TOKEN.
+#
+#   tools/publish <full commit>     from .cache/release/<its first 12 digits>/
+{
+set -euo pipefail
+IFS=$'\n\t'
+
+cd "$(dirname "$0")/.."
+commit=${1:?the full commit}
+build=${commit:0:12}
+repo=odclcslkrpb5k/paranoid-utils
+folder=.cache/release/$build
+
+# A later commit has a run of its own, and this one must not become the latest after it.
+main=$(gh api "repos/$repo/commits/main" --jq .sha)
+if [[ $main != "$commit" ]]; then
+  printf 'publish: main is at %s by now: nothing to do\n' "$main"
+  exit 0
+fi
+releases=$(gh api "repos/$repo/releases?per_page=100" --jq '.[].tag_name')
+if grep -qxF "$build" <<<"$releases"; then
+  printf 'publish: %s is there already\n' "$build"
+  exit 0
+fi
+files=("$folder"/*)
+gh release create "$build" --repo "$repo" --target "$commit" --latest --title "paranoid-utils $build" \
+  --notes "Built from $commit by GitHub Actions, after every check had passed: statically linked, for Linux on x86_64.
+
+Install or update: \`curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | bash\`" "${files[@]}"
+there=$(gh release view "$build" --repo "$repo" --json assets --jq '.assets[].name')
+for file in "${files[@]}"; do
+  if ! grep -qxF "${file##*/}" <<<"$there"; then
+    printf 'publish: %s is missing in the release\n' "${file##*/}"
+    exit 1
+  fi
+done
+printf 'published %s\n' "$build"
+exit
+}

@@ -1,12 +1,14 @@
 //! Bytes to a picture: the one place that knows the decoders.
 
+use std::borrow::Cow;
+
 use paranoid_pixels::{Channels, Raster, Size};
 
 use crate::fault::{Code, Fault};
 use crate::format::{Format, is_inks};
 use crate::notes::{Notes, has_any, orientation};
-use crate::picture::{Missing, Picture, room, whole, with_alpha, without_inks};
-use crate::tiff::{EXIF, Tiff};
+use crate::picture::{Missing, Picture, Pixels, Pixmap, room, whole, with_alpha, without_inks};
+use crate::tiff::Tiff;
 
 /// What one picture may cost.
 #[derive(Clone, Copy, Debug)]
@@ -14,6 +16,8 @@ pub(crate) struct Limits {
     pub(crate) pixels: u64,
     /// In the decoders' units, of about a nanosecond.
     pub(crate) work: u64,
+    /// Whether samples of 16 bits are of use, where a file has them.
+    pub(crate) is_deep: bool,
 }
 
 /// The longest side of a picture: the largest that libpng takes unasked, and more than any format here
@@ -120,7 +124,7 @@ pub(crate) fn decode(
             still(data, format, limits)
         }
     }?;
-    if picture.raster.size().pixels() > limits.pixels {
+    if picture.pixels.size().pixels() > limits.pixels {
         return Err(Fault::new(Code::TooLarge, "the picture is larger than the limit allows"));
     }
     Ok(picture)
@@ -232,32 +236,45 @@ fn page_density(own: paranoid_tiff::Resolution) -> Option<(u32, u32)> {
     of(own.x).zip(of(own.y))
 }
 
+/// A picture in inks as RGB, with the alpha that came beside them; any other as it is. And whether it was
+/// in inks.
+fn inks_seen<P: Pixmap>(raster: P, alpha: Option<&[P::Sample]>) -> Result<(P, bool), Fault> {
+    if !is_inks(raster.channels()) {
+        return Ok((raster, false));
+    }
+    let raster = without_inks(raster)?;
+    Ok((if let Some(alpha) = alpha { with_alpha(&raster, alpha)? } else { raster }, true))
+}
+
 fn tiff(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
     let tiff = Tiff::new(data);
     let own = limits!(paranoid_tiff, limits);
     let info = paranoid_tiff::probe(data, own)?;
-    let image = paranoid_tiff::decode(data, own)?;
-    let is_from_inks = is_inks(image.raster.channels());
-    let raster = match image.alpha {
-        Some(alpha) if is_from_inks => with_alpha(&without_inks(image.raster)?, &alpha)?,
-        _ => image.raster,
+    let is_deep = limits.is_deep && info.bits > 8;
+    let (pixels, is_from_inks, is_complete): (Pixels, _, _) = if is_deep {
+        let image = paranoid_tiff::decode_deep(data, own, &mut 0)?;
+        let (own, is_from_inks) = inks_seen(image.deep, image.alpha.as_deref())?;
+        (own.into(), is_from_inks, image.complete)
+    } else {
+        let image = paranoid_tiff::decode(data, own)?;
+        let (own, is_from_inks) = inks_seen(image.raster, image.alpha.as_deref())?;
+        (own.into(), is_from_inks, image.complete)
     };
     Ok(Picture {
         is_from_inks,
         orientation: info.orientation,
-        missing: cut(image.complete),
-        is_deeper: info.bits > 8,
+        missing: cut(is_complete),
+        // Those of 32 are numbers with a point.
+        is_deeper: info.bits > if is_deep { 16 } else { 8 },
         count: tiff.map_or(1, Tiff::pages),
         notes: Notes {
             icc: info.icc,
+            exif: paranoid_tiff::exif(data, own)?,
             xmp: info.xmp,
             density: info.resolution.and_then(page_density),
             ..Notes::default()
         },
-        // The decoder does not tell of EXIF, which has a directory of its own.
-        tells_notes: tiff
-            .is_some_and(|own| own.first().and_then(|first| own.find(first, EXIF)).is_none()),
-        ..Picture::new(raster)
+        ..Picture::new(pixels)
     })
 }
 
@@ -329,10 +346,11 @@ fn png(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Fault
     let own = limits!(paranoid_png, limits);
     let info = paranoid_png::probe(data, own)?;
     let count = info.animation.as_ref().map_or(1, |animation| animation.frames);
-    let (raster, missing) = match frame {
+    let mut is_deep = false;
+    let (pixels, missing): (Pixels, _) = match frame {
         Some(frame) if count > 1 => {
             let mut frames = paranoid_png::Frames::new(data, own)?;
-            composed((info.width, info.height), frame, count, || {
+            let (raster, missing) = composed((info.width, info.height), frame, count, || {
                 let Some(frame) = frames.next_frame()? else { return Ok(None) };
                 Ok(Some(Layer {
                     at: (frame.x, frame.y),
@@ -345,18 +363,24 @@ fn png(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Fault
                         Dispose::Previous => After::PutBack,
                     },
                 }))
-            })?
+            })?;
+            (raster.into(), missing)
         }
         Some(frame) if frame != 1 => return Err(no_such_frame(count)),
+        _ if limits.is_deep && info.bit_depth > 8 => {
+            is_deep = true;
+            let image = paranoid_png::decode_deep(data, own, &mut 0)?;
+            (image.deep.into(), cut(image.complete))
+        }
         _ => {
             let image = paranoid_png::decode(data, own)?;
-            (image.raster, cut(image.complete))
+            (image.raster.into(), cut(image.complete))
         }
     };
     Ok(Picture {
         missing,
         count,
-        is_deeper: info.bit_depth > 8,
+        is_deeper: info.bit_depth > 8 && !is_deep,
         orientation: info.exif.as_deref().and_then(orientation).unwrap_or(1),
         notes: Notes {
             icc: info.icc,
@@ -369,7 +393,7 @@ fn png(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Fault
             chromaticities: info.chromaticities,
             cicp: info.cicp,
         },
-        ..Picture::new(raster)
+        ..Picture::new(pixels)
     })
 }
 
@@ -437,7 +461,7 @@ fn webp(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Faul
 
 /// A format whose decoder gives each picture of a film whole.
 macro_rules! film {
-    ($name:ident, $codec:ident, $decode:expr, $marks:expr, $is_from_inks:expr) => {
+    ($name:ident, $codec:ident, $decode:expr, $is_from_inks:expr) => {
         fn $name(data: &[u8], frame: Option<u32>, limits: Limits) -> Result<Picture, Fault> {
             let own = limits!($codec, limits);
             let info = $codec::probe(data, own)?;
@@ -454,31 +478,32 @@ macro_rules! film {
                 }
                 _ => $decode(data, own)?,
             };
+            let notes = $codec::metadata(data, own)?;
+            let kept = |own: Option<Cow<'_, [u8]>>| own.map(Cow::into_owned);
             Ok(Picture {
                 missing: missing!(image.missing),
                 count,
                 is_deeper: info.depth > 8 || info.bright,
                 is_from_inks: $is_from_inks(&info),
-                notes: Notes::of_profile($codec::profile(data, own)?.map(Into::into)),
-                tells_notes: !has_any(data, $marks),
+                notes: Notes {
+                    icc: $codec::profile(data, own)?.map(Into::into),
+                    exif: kept(notes.exif),
+                    xmp: kept(notes.xmp),
+                    ..Notes::default()
+                },
+                is_turned: true,
                 ..Picture::new(image.raster)
             })
         }
     };
 }
 
-/// The kinds that EXIF and XMP have in the list of items of a file like HEIC.
-const ITEMS: &[&[u8]] = &[b"Exif", b"rdf+xml"];
-/// The boxes of JPEG XL that may hold them, the last packed.
-const BOXES: &[&[u8]] = &[b"Exif", b"xml ", b"brob"];
-
-film!(avif, paranoid_avif, paranoid_avif::decode, ITEMS, |_| false);
-film!(heic, paranoid_heic, paranoid_heic::decode, ITEMS, |_| false);
+film!(avif, paranoid_avif, paranoid_avif::decode, |_| false);
+film!(heic, paranoid_heic, paranoid_heic::decode, |_| false);
 film!(
     jxl,
     paranoid_jxl,
     |data, own| paranoid_jxl::decode(data, None, own),
-    BOXES,
     |info: &paranoid_jxl::Info| info.inks
 );
 

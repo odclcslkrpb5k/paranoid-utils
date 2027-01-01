@@ -3,12 +3,13 @@
 
 use std::borrow::Cow;
 
-use paranoid_pixels::{Channels, Raster};
+use paranoid_pixels::{Channels, Raster, Size};
 
 use crate::fault::{Code, Fault};
 use crate::format::Format;
 use crate::notes::Notes;
 use crate::options::{Chroma, Settings};
+use crate::picture::{Pixels, room};
 
 /// A file in two pieces, so that the samples are not copied.
 pub(crate) struct Encoded<'a> {
@@ -24,19 +25,24 @@ impl Encoded<'_> {
 
 /// `notes` are those that go along: [`Notes::fitted`].
 pub(crate) fn encode<'a>(
-    raster: &'a Raster,
+    pixels: &'a Pixels,
     to: Format,
     notes: &Notes,
     settings: &Settings,
 ) -> Result<Encoded<'a>, Fault> {
-    let file = if to == Format::Png {
-        png(raster, notes)?
-    } else if to == Format::Jpeg {
+    if to == Format::Png {
+        return Ok(Encoded { head: String::new(), body: png(pixels, notes)?.into() });
+    }
+    let raster = match pixels {
+        Pixels::Eight(raster) => raster,
+        Pixels::Sixteen(_) => return plain(pixels, to),
+    };
+    let file = if to == Format::Jpeg {
         jpeg(raster, notes, settings)?
     } else if to == Format::Gif {
         gif(raster)?
     } else {
-        return plain(raster, to);
+        return plain(pixels, to);
     };
     Ok(Encoded { head: String::new(), body: file.into() })
 }
@@ -57,8 +63,8 @@ macro_rules! fault {
     };
 }
 
-fn count(raster: &Raster) -> u8 {
-    u8::try_from(raster.channels().count()).unwrap_or(u8::MAX)
+fn count(channels: Channels) -> u8 {
+    u8::try_from(channels.count()).unwrap_or(u8::MAX)
 }
 
 /// XMP as text, which is all that [`Notes::fitted`] lets through.
@@ -66,13 +72,16 @@ fn text(xmp: Option<&[u8]>) -> Option<&str> {
     xmp.and_then(|xmp| std::str::from_utf8(xmp).ok())
 }
 
-fn png(raster: &Raster, notes: &Notes) -> Result<Vec<u8>, Fault> {
+fn png(pixels: &Pixels, notes: &Notes) -> Result<Vec<u8>, Fault> {
     use paranoid_topng::{Effort, Facts, Picture, Samples, encode};
     let picture = Picture {
-        width: raster.size().width(),
-        height: raster.size().height(),
-        channels: count(raster),
-        samples: Samples::Eight(raster.samples()),
+        width: pixels.size().width(),
+        height: pixels.size().height(),
+        channels: count(pixels.channels()),
+        samples: match pixels {
+            Pixels::Eight(own) => Samples::Eight(own.samples()),
+            Pixels::Sixteen(own) => Samples::Sixteen(own.samples()),
+        },
     };
     let facts = Facts {
         cicp: notes.cicp,
@@ -93,7 +102,7 @@ fn jpeg(raster: &Raster, notes: &Notes, settings: &Settings) -> Result<Vec<u8>, 
     let picture = Picture {
         width: raster.size().width(),
         height: raster.size().height(),
-        channels: count(raster),
+        channels: count(raster.channels()),
         samples: raster.samples(),
     };
     let colours = match settings.chroma {
@@ -121,21 +130,33 @@ fn gif(raster: &Raster) -> Result<Vec<u8>, Fault> {
     let picture = Picture {
         width: raster.size().width(),
         height: raster.size().height(),
-        channels: count(raster),
+        channels: count(raster.channels()),
         samples: raster.samples(),
     };
     encode(&picture, Ways::default()).map_err(fault!(paranoid_togif))
 }
 
 /// PNM has grey and RGB, PAM these with alpha too (Netpbm's `pgm(5)`, `ppm(5)` and `pam(5)`).
-fn plain(raster: &Raster, to: Format) -> Result<Encoded<'_>, Fault> {
-    let (size, channels) = (raster.size(), raster.channels());
+fn plain(pixels: &Pixels, to: Format) -> Result<Encoded<'_>, Fault> {
+    let (body, most): (Cow<'_, [u8]>, _) = match pixels {
+        Pixels::Eight(own) => (own.samples().into(), u16::from(u8::MAX)),
+        Pixels::Sixteen(own) => {
+            let mut bytes = room(own.samples().len().saturating_mul(2))?;
+            // The higher byte comes first in both formats.
+            bytes.extend(own.samples().iter().flat_map(|sample| sample.to_be_bytes()));
+            (bytes.into(), u16::MAX)
+        }
+    };
+    Ok(Encoded { head: head(pixels.size(), pixels.channels(), most, to)?, body })
+}
+
+fn head(size: Size, channels: Channels, most: u16, to: Format) -> Result<String, Fault> {
     let (width, height) = (size.width(), size.height());
     let grey_alpha = Channels::new(2, true);
     let head = if to == Format::Pnm && channels == Channels::GREY {
-        format!("P5\n{width} {height}\n255\n")
+        format!("P5\n{width} {height}\n{most}\n")
     } else if to == Format::Pnm && channels == Channels::RGB {
-        format!("P6\n{width} {height}\n255\n")
+        format!("P6\n{width} {height}\n{most}\n")
     } else if to == Format::Pam {
         let kind = match channels {
             Channels::GREY => "GRAYSCALE",
@@ -146,12 +167,12 @@ fn plain(raster: &Raster, to: Format) -> Result<Encoded<'_>, Fault> {
         };
         let depth = channels.count();
         format!(
-            "P7\nWIDTH {width}\nHEIGHT {height}\nDEPTH {depth}\nMAXVAL 255\nTUPLTYPE {kind}\nENDHDR\n"
+            "P7\nWIDTH {width}\nHEIGHT {height}\nDEPTH {depth}\nMAXVAL {most}\nTUPLTYPE {kind}\nENDHDR\n"
         )
     } else {
         return Err(cannot(to));
     };
-    Ok(Encoded { head, body: raster.samples().into() })
+    Ok(head)
 }
 
 fn cannot(to: Format) -> Fault {

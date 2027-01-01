@@ -4,6 +4,6 @@ holds personal data.
 From Cartouche (https://github.com/odclcslkrpb5k/cartouche), crates/formats/tests/fixtures at
 49f75499913675c5eee31db6a9ad77774f5dc0c3, made by its tools/gen-fixtures:
   bits1.bmp cmyk.jpg exif6.webp grey.psd grey.tga indexed.xcf inks.jxl lossless-alpha.jxl lossless-rgb.webp nikon.nef odd-size.qoi palette1-be.tif
-  photo-420.avif photo-420.heic png-entries.ico text.svg transparent.svg
+  photo-420.avif photo-420.heic png-entries.ico text.svg transparent.svg turned.heic turned.jxl
 From paranoid-codecs (https://github.com/odclcslkrpb5k/paranoid-codecs), fuzz/seeds at c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f:
   flat.hdr (hdr/flat) rgba.dds (dds/rgba) sparse.exr (exr/sparse)

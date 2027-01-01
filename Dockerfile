@@ -2,7 +2,8 @@
 # pinned (TC-3). The tree is mounted, never copied in.
 FROM rust:1.99.1@sha256:931c2c0531a8b143e044f0f3914dfe802f15bb3d1955f0b657e9359327ac2ffc
 
-RUN rustup component add clippy rustfmt
+# The second is for releases, which have the C library in them: tools/release.
+RUN rustup component add clippy rustfmt && rustup target add x86_64-unknown-linux-musl
 
 # ShellCheck v0.11.0 (SH-14).
 COPY --from=koalaman/shellcheck@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d \

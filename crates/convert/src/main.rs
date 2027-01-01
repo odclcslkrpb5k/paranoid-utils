@@ -28,6 +28,11 @@ use crate::options::CHOICES;
 use crate::parent::{Planned, convert_all, plan, shown};
 use crate::request::{Asked, OUTPUT_HELP, Place, Request, from_arguments, from_json, schema};
 
+/// The commit this was built from, as tools/release says it.
+const BUILD: &str = match option_env!("PARA_BUILD") {
+    Some(build) => build,
+    None => "unreleased",
+};
 /// Some file was not converted.
 const FAILED: u8 = 1;
 /// The request was wrong, and nothing was touched.
@@ -53,7 +58,7 @@ fn main() -> ExitCode {
 fn respond(asked: Result<Asked, Fault>, is_json: bool, is_piped: bool) -> ExitCode {
     match asked {
         Ok(Asked::Help) => print(&help()),
-        Ok(Asked::Version) => print(concat!("para-convert ", env!("CARGO_PKG_VERSION"), "\n")),
+        Ok(Asked::Version) => print(&format!("para-convert {BUILD}\n")),
         Ok(Asked::Formats) => print(&formats(is_json)),
         Ok(Asked::Schema) => print(&format!("{}\n", schemas())),
         Ok(Asked::Convert(request)) => run(request, is_json),

@@ -16,8 +16,8 @@ use crate::format::{Format, is_inks};
 use crate::notes::Profile;
 use crate::options::{CHOICES, Settings};
 use crate::picture::{
-    Picture, coloured, flattened, is_colourful, is_half_transparent, is_transparent, upright,
-    without_inks,
+    Picture, Pixels, Pixmap, coloured, flattened, is_colourful, is_half_transparent,
+    is_transparent, upright, without_inks,
 };
 
 /// The first argument of a program that is to be the confined half.
@@ -128,10 +128,12 @@ const MEMORY: u64 = 1 << 30;
 const MEMORY_A_PIXEL: u64 = 16;
 /// The same where a GIF is made, whose encoder holds four pictures of RGBA and one of its indices beside ours.
 const MEMORY_A_PIXEL_OF_GIF: u64 = 28;
+/// The same where samples of 16 bits are kept: three pictures of RGBA at 8 bytes, as above, and the encoder's own.
+const MEMORY_A_PIXEL_DEEP: u64 = 40;
 /// Output beside the samples, in bytes: profiles and the like, which no sound file has more of.
 const OUTPUT: u64 = 1 << 26;
-/// Output for each pixel, in bytes: RGBA.
-const OUTPUT_A_PIXEL: u64 = 4;
+/// Output for each pixel, in bytes: RGBA at 16 bits.
+const OUTPUT_A_PIXEL: u64 = 8;
 /// Processor time, in seconds: several times what the work allowed to the decoders takes.
 const SECONDS: u64 = 300;
 /// Time by the clock, in seconds: an hour, as the input may come slowly from a network.
@@ -139,8 +141,11 @@ const LASTING: u32 = 3600;
 
 fn limits(settings: &Settings) -> para_confine::Limits {
     let pixels = settings.limits().pixels;
-    let is_gif = settings.to == Some(Format::Gif);
-    let a_pixel = if is_gif { MEMORY_A_PIXEL_OF_GIF } else { MEMORY_A_PIXEL };
+    let a_pixel = match settings.to {
+        Some(Format::Gif) => MEMORY_A_PIXEL_OF_GIF,
+        Some(to) if to.holds_depth() => MEMORY_A_PIXEL_DEEP,
+        _ => MEMORY_A_PIXEL,
+    };
     para_confine::Limits {
         memory: pixels.saturating_mul(a_pixel).saturating_add(MEMORY),
         output: pixels.saturating_mul(OUTPUT_A_PIXEL).saturating_add(OUTPUT),
@@ -202,40 +207,38 @@ fn convert(settings: &Settings, is_named_tga: bool, report: &mut Report) -> Resu
     let picture = decode(&data, format, settings.frame, settings.limits())?;
     drop(data);
     check(settings, &picture)?;
-    let is_from_inks = picture.is_from_inks || is_inks(picture.raster.channels());
+    let is_from_inks = picture.is_from_inks || is_inks(picture.pixels.channels());
     report.warn("frames_dropped", picture.count > 1 && settings.frame.is_none());
     report.warn("incomplete", picture.missing.is_damaged || picture.missing.is_limited);
     report.warn("left_out", picture.missing.is_left_out);
     report.warn("depth_reduced", picture.is_deeper);
     report.warn("colours_approximate", is_from_inks);
-    report.warn("alpha_flattened", !to.holds_alpha() && is_transparent(&picture.raster));
-    report.warn("alpha_reduced", to == Format::Gif && is_half_transparent(&picture.raster));
-    let mut raster = upright(without_inks(picture.raster)?, picture.orientation)?;
-    if !to.holds_alpha() {
-        raster = flattened(raster, settings.background.unwrap_or(WHITE))?;
-    }
-    report.warn("colours_reduced", to == Format::Gif && is_colourful(&raster));
     let mut notes = picture.notes;
     if is_from_inks {
         // It was of the inks, and these are gone.
         notes.icc = None;
     }
-    let holds_profile = matches!(to, Format::Png | Format::Jpeg);
-    if holds_profile && notes.profile() == Some(Profile::Rgb) {
-        raster = coloured(raster)?;
-    }
-    if picture.orientation != 1 {
+    if picture.orientation != 1 || picture.is_turned {
         notes.set_upright();
-        if picture.orientation > 4 {
-            // Its sides have changed places.
-            notes.density = notes.density.map(|(across, down)| (down, across));
-        }
     }
+    if picture.orientation > 4 {
+        // Its sides change places.
+        notes.density = notes.density.map(|(across, down)| (down, across));
+    }
+    let is_of_rgb = notes.profile() == Some(Profile::Rgb);
+    let pixels: Pixels = match picture.pixels {
+        Pixels::Eight(own) => {
+            prepared(own, settings, to, picture.orientation, is_of_rgb, report)?.into()
+        }
+        Pixels::Sixteen(own) => {
+            prepared(own, settings, to, picture.orientation, is_of_rgb, report)?.into()
+        }
+    };
     let is_stripped = settings.strip == Some(true);
     let (has_icc, has_exif, has_xmp) =
         (notes.icc.is_some(), notes.exif.is_some(), notes.xmp.is_some());
     let (is_other, cicp) = (notes.is_other_than_srgb(), notes.cicp);
-    let notes = notes.fitted(to, raster.channels(), is_stripped);
+    let notes = notes.fitted(to, pixels.channels(), is_stripped);
     let is_told_otherwise = is_other && (to != Format::Png || notes.cicp != cicp);
     report.warn("profile_dropped", (has_icc && notes.icc.is_none()) || is_told_otherwise);
     report.warn("exif_dropped", !is_stripped && has_exif && notes.exif.is_none());
@@ -244,8 +247,8 @@ fn convert(settings: &Settings, is_named_tga: bool, report: &mut Report) -> Resu
     if let (true, Some((_, message))) = (settings.strict == Some(true), report.warnings.first()) {
         return Err(Fault::new(Code::Loss, message.as_str()));
     }
-    report.size = Some((raster.size().width(), raster.size().height()));
-    let encoded = encode(&raster, to, &notes, settings)?;
+    report.size = Some((pixels.size().width(), pixels.size().height()));
+    let encoded = encode(&pixels, to, &notes, settings)?;
     if settings.dry_run != Some(true) {
         let mut out = io::stdout().lock();
         out.write_all(encoded.head.as_bytes())
@@ -255,6 +258,26 @@ fn convert(settings: &Settings, is_named_tga: bool, report: &mut Report) -> Resu
         report.bytes_out = encoded.length();
     }
     Ok(())
+}
+
+/// The pixels as they are to be written, upright and of a kind that the format has.
+fn prepared<P: Pixmap>(
+    raster: P,
+    settings: &Settings,
+    to: Format,
+    orientation: u8,
+    is_of_rgb: bool,
+    report: &mut Report,
+) -> Result<P, Fault> {
+    report.warn("alpha_flattened", !to.holds_alpha() && is_transparent(&raster));
+    report.warn("alpha_reduced", to == Format::Gif && is_half_transparent(&raster));
+    let mut raster = upright(without_inks(raster)?, orientation)?;
+    if !to.holds_alpha() {
+        raster = flattened(raster, settings.background.unwrap_or(WHITE))?;
+    }
+    report.warn("colours_reduced", to == Format::Gif && is_colourful(&raster));
+    let holds_profile = matches!(to, Format::Png | Format::Jpeg);
+    if holds_profile && is_of_rgb { coloured(raster) } else { Ok(raster) }
 }
 
 /// All of standard input, up to what memory there is for it.

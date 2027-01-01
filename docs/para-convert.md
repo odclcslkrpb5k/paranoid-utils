@@ -18,9 +18,8 @@ They settle conflicts: a check that costs time stays, and a faster way that chan
 - **Reading is there.** paranoid-codecs decodes some 20 picture formats, each with limits on
   size and work.
 - **Writing** PNG, JPEG and GIF is there since `c4a219d`. PNM and PAM are written here.
-- **Most decoders return 8 bits a sample.** PNG keeps the high byte of 16, TIFF and PNM round. So a 16-bit
-  PNG converted to PNG loses depth, whatever the encoder can do. AVIF, HEIC, JPEG XL, EXR, HDR and DDS also
-  offer `Light`, which holds more.
+- **Most decoders return 8 bits a sample.** PNG and TIFF also give 16, which are kept in PNG, PNM and PAM. PNM of 16 bits is
+  rounded. AVIF, HEIC, JPEG XL, EXR, HDR and DDS also offer `Light`, which holds more and is not used yet.
 - **Colour can be managed.** The family's PDF viewer, Mainsheet, has a reader of ICC profiles and a CMYK table with no
   dependencies, which could be shared. Nothing in the family resamples to any size. See §6.
 
@@ -160,12 +159,12 @@ Files:
 | What the target cannot hold | Default | `--strict` |
 |---|---|---|
 | transparency (only if a pixel really is transparent) | put on `background`, warn | error |
-| more than 8 bits, brighter than white | reduced, warn | error |
+| more than 8 bits (but 16 go from PNG and TIFF into PNG, PNM and PAM), brighter than white | reduced, warn | error |
 | more colours than a GIF has | reduced, warn | error |
 | a colour profile, EXIF or XMP | dropped, warn | error |
 | CMYK | approximate RGB, warn | error |
 | frames of an animation, other pictures of an icon, pages of a TIFF | the one that programs for still pictures show, warn; `--frame` says which is meant, and is silent | error |
-| EXIF or XMP that is there and cannot be read yet: HEIC, AVIF, JPEG XL, TIFF, PSD, XCF, raw, GIF | not in the output, warn | error |
+| EXIF or XMP that is there and cannot be read yet: PSD, XCF, raw, GIF | not in the output, warn | error |
 | what a decoder does not support, such as text in SVG | left out, warn | error |
 | **rest of a damaged file** | **error that names `--allow-damaged`**, with which it is a warning | error |
 
@@ -230,23 +229,23 @@ replaced; written beside, then renamed. Two differences:
 - **One installer for the whole collection.** All utilities by default, `PARA_ONLY="para-convert …"` for some;
   `PARA_VERSION` and `PARA_PREFIX` as in Quoin.
 - **No check for an Ubuntu version.** Programs are linked statically, as `quoin-serve` already is, so they run on
-  any recent x86_64 Linux. (GUI utilities may need to differ; decided with the first one.)
+  any recent x86_64 Linux. The C library in them is musl, whose licence asks only for a notice; measured beside glibc it was at most 7%
+  slower. (GUI utilities may need to differ; decided with the first one.)
 
 ## 9. Order of work
 
 1. **Ground.** Done: workspace, gate, CI, `json`, `confine`.
 2. **Everything but encoding.** Done but for what is listed below. PNM and PAM are written, a few words and the samples as
    they are, so that the whole way can be used and tested.
-3. **Encoding and first release.** Encoding is done: PNG, JPEG, GIF. To do: installer, release.
-4. **Accuracy.** Colour profiles, and samples of more than 8 bits where the decoder gives them.
+3. **Encoding and first release.** Done: PNG, JPEG, GIF; installer; GitHub releases each commit on `main` that passed every check.
+4. **Accuracy.** Samples of 16 bits are kept from PNG and TIFF. To do: colour profiles, and the finer samples of AVIF, HEIC and JPEG XL.
 5. **Animations**, then resizing.
 
 Still missing from step 2:
 
 - **Text in SVG is left out**, with the warning `left_out`: the child can open no fonts. The parent has to hand them over.
 - **SVG compressed with gzip** is not recognised.
-- **EXIF and XMP of HEIC, AVIF, JPEG XL, TIFF, PSD, XCF and raw, and XMP of GIF** cannot be read yet: paranoid-codecs was asked for the first
-  ones. A warning says so where there seem to be any.
+- **EXIF and XMP of PSD, XCF and raw, and XMP of GIF** cannot be read yet. A warning says so where there seem to be any.
 - **A panic in the child** is caught and told of by the code, and no test makes one.
 - **Fuzzing**, and failing each system call of the writing of files once (TS-25). So far files damaged by lot were tried by
   hand: 20,100 on 2027-01-01, with no crash.

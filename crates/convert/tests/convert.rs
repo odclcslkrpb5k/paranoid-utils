@@ -661,6 +661,90 @@ fn density_is_turned_with_the_picture() {
     assert_eq!((info.width, density.x, density.y), (1, 150, 300));
 }
 
+/// Two pixels of 16 bits, the first half transparent, as a PNG.
+fn deep_png(icc: Option<&[u8]>, exif: Option<&[u8]>) -> Vec<u8> {
+    use paranoid_topng::{Effort, Facts, Picture, Samples, encode};
+    let samples = Samples::Sixteen(&[0x1234, 0xfffe, 1, 0x8000, 7, 8, 9, 0xffff]);
+    let picture = Picture { width: 2, height: 1, channels: 4, samples };
+    encode(&picture, &Facts { icc, exif, ..Facts::default() }, Effort::Fast).unwrap()
+}
+
+#[test]
+fn sixteen_bits_stay_sixteen_where_they_can() {
+    let folder = Folder::new()
+        .with("a.png", &deep_png(None, None))
+        .with("t.png", &deep_png(None, Some(TURNED)));
+    let jobs = r##"{"jobs":[{"input":"a.png","output":"b.png","strict":true},{"input":"b.png","output":"b.pam","strict":true},
+        {"input":"a.png","output":"b.ppm","background":"#000000"},{"input":"a.png","output":"b.gif"},
+        {"input":"t.png","output":"t.pam","strip":true,"strict":true}]}"##;
+    // The second reads what the first writes, so they are asked for one after the other.
+    let refused = ask(&folder, jobs);
+    assert_eq!(refusal(&refused.0), r#""invalid_request""#);
+    let first = r#"{"input":"a.png","output":"b.png","strict":true}"#;
+    assert_eq!(codes(&ask(&folder, first).0), ["ok"]);
+    let wanted = ["ok", "ok alpha_flattened", "ok depth_reduced alpha_reduced", "ok"];
+    assert_eq!(codes(&ask(&folder, &jobs.replace(&format!("{first},"), "")).0), wanted);
+    let head = |width: u32, height: u32| {
+        format!("P7\nWIDTH {width}\nHEIGHT {height}\nDEPTH 4\nMAXVAL 65535\nTUPLTYPE RGB_ALPHA\nENDHDR\n").into_bytes()
+    };
+    let samples = b"\x12\x34\xff\xfe\0\x01\x80\0\0\x07\0\x08\0\x09\xff\xff";
+    assert_eq!(folder.read("b.pam"), [&head(2, 1), &samples[..]].concat());
+    assert_eq!(folder.read("t.pam"), [&head(1, 2), &samples[..]].concat());
+    // 0x1234, 0xfffe and 1 times 32768 / 65535, to the nearest.
+    let black = b"P6\n2 1\n65535\n\x09\x1a\x7f\xff\0\x01\0\x07\0\x08\0\x09";
+    assert_eq!(folder.read("b.ppm"), black);
+}
+
+#[test]
+fn what_phones_tell_goes_along_and_nothing_is_turned_twice() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for name in ["turned.heic", "turned.jxl"] {
+        let folder = Folder::new().with(name, &fs::read(samples.join(name)).unwrap());
+        let request = format!(r#"{{"input":"{name}","output":"a.jpg","strict":true}}"#);
+        let (answer, _) = ask(&folder, &request);
+        assert_eq!(codes(&answer), ["ok"], "{name}");
+        let info =
+            paranoid_jpeg::probe(&folder.read("a.jpg"), paranoid_jpeg::Limits::default()).unwrap();
+        // Stored as 64 by 48, and turned by the file itself: EXIF's own word for it is taken back.
+        assert_eq!((info.width, info.height), (48, 64), "{name}");
+        let exif = info.exif.unwrap();
+        let at = exif.windows(2).position(|own| own == b"\x12\x01" || own == b"\x01\x12").unwrap();
+        let value = exif.split_at(at).1.get(8..10).unwrap();
+        assert!(value == b"\x01\0" || value == b"\0\x01", "{name}: {exif:?}");
+    }
+}
+
+#[test]
+fn what_a_tiff_tells_goes_along() {
+    // One grey pixel, whose page names a directory of EXIF with one entry: the exposure programme, 2.
+    let mut tiff = b"II*\0\x08\0\0\0\x09\0".to_vec();
+    let after = 8_u32 + 2 + 9 * 12 + 4;
+    for (tag, kind, value) in [
+        (256_u16, 3_u16, 1_u32),
+        (257, 3, 1),
+        (258, 3, 8),
+        (259, 3, 1),
+        (262, 3, 1),
+        (273, 4, 0x10),
+        (278, 3, 1),
+        (279, 4, 1),
+        (0x8769, 4, after),
+    ] {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(1_u32.to_le_bytes());
+        tiff.extend(value.to_le_bytes());
+    }
+    let entry = b"\x22\x88\x03\0\x01\0\0\0\x02\0\0\0";
+    tiff.extend([b"\0\0\0\0\x01\0", &entry[..], b"\0\0\0\0"].concat());
+    let folder = Folder::new().with("a", &tiff);
+    let request = r#"{"input":"a","output":"a.jpg","strict":true}"#;
+    assert_eq!(codes(&ask(&folder, request).0), ["ok"]);
+    let info =
+        paranoid_jpeg::probe(&folder.read("a.jpg"), paranoid_jpeg::Limits::default()).unwrap();
+    assert!(info.exif.unwrap().windows(entry.len()).any(|own| own == entry));
+}
+
 /// How many filters of system calls a process has, as the system says. A container may give it some.
 fn filters(process: &str) -> u32 {
     let status = fs::read_to_string(format!("/proc/{process}/status")).unwrap();

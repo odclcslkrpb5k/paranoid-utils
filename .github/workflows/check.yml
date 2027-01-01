@@ -27,3 +27,44 @@ jobs:
           docker compose run --build --rm check
           docker compose run --rm prove-checks
           docker compose run --rm supply-chain
+          docker compose run --rm check tools/release "${GITHUB_SHA:0:12}"
+          docker compose run --rm check tools/install-test ".cache/release/${GITHUB_SHA:0:12}"
+
+  # What install.sh downloads. The only job that may write, and only one step of it has the token. It builds
+  # anew, so that nothing is handed over from a job that ran planted bugs.
+  release:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and try
+        run: |
+          export HOST_UID=$(id -u) HOST_GID=$(id -g)
+          docker compose run --build --rm check tools/release "${GITHUB_SHA:0:12}"
+          docker compose run --rm check tools/install-test ".cache/release/${GITHUB_SHA:0:12}"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/publish "$GITHUB_SHA"
+
+  # As a user does it, from GitHub.
+  installed:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Install and convert
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/install.sh" | bash
+          ~/.local/bin/para-convert --version
+          printf 'P3\n1 1\n255\n1 2 3\n' > a.ppm
+          ~/.local/bin/para-convert a.ppm -o a.png
+          test -s a.png

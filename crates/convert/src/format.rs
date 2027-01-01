@@ -104,6 +104,11 @@ impl Format {
         matches!(self, Self::Png | Self::Gif | Self::Pam)
     }
 
+    /// Whether a file of this format, which is written, can hold samples of 16 bits.
+    pub(crate) fn holds_depth(self) -> bool {
+        matches!(self, Self::Png | Self::Pnm | Self::Pam)
+    }
+
     /// The format of `data`, by what it holds. TGA has no mark of its own, and is never found so.
     pub(crate) fn of(data: &[u8]) -> Option<Self> {
         /// Where each of these files begins with a mark that no other does.

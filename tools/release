@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Builds what a release consists of, in the container: each utility with everything it needs in it, the C
+# library included, so that it runs on any Linux on x86_64.
+#
+#   tools/release <build: the first 12 digits of the commit>     into .cache/release/<build>/
+{
+set -euo pipefail
+IFS=$'\n\t'
+
+cd "$(dirname "$0")/.."
+build=${1:?the build\'s hash}
+[[ $build =~ ^[0-9a-f]{12}$ ]] || { printf 'release: not a build hash: %s\n' "$build"; exit 2; }
+programs=(para-convert)
+# musl, as its licence asks for a notice alone. Measured beside glibc (2027-01-01): at most 7% slower.
+target=x86_64-unknown-linux-musl
+out=.cache/release/$build
+
+# In a folder of its own, as the flags are for all of a build.
+export PARA_BUILD=$build CARGO_TARGET_DIR=$PWD/.cache/release-target
+packages=()
+for name in "${programs[@]}"; do packages+=(--package "$name"); done
+RUSTFLAGS='-C strip=symbols' cargo build "${packages[@]}" --release --locked --target "$target"
+
+rm -rf "$out"
+mkdir -p "$out"
+for name in "${programs[@]}"; do
+  cp "$CARGO_TARGET_DIR/$target/release/$name" "$out/"
+  headers=$(readelf --program-headers --dynamic "$out/$name")
+  if grep -E 'INTERP|NEEDED' <<<"$headers"; then
+    printf 'release: %s needs something that is not in it\n' "$name"
+    exit 1
+  fi
+  [[ $("$out/$name" --version) == "$name $build" ]] || { printf 'release: %s is of another build\n' "$name"; exit 1; }
+done
+rust=$(rustc --print sysroot)/share/doc/clippy/LICENSE-MIT
+{
+  printf 'These programs contain the Rust standard library and the C library musl. Their notices:\n'
+  printf '\n======== Rust\n\n'
+  cat "$rust"
+  printf '\n======== musl 1.2.5\n\n'
+  cat docs/notices/musl.txt
+} > "$out/third-party-licences.txt"
+(cd "$out" && sha256sum -- * > ../sums && mv ../sums SHA256SUMS)
+printf 'release: %s\n' "$out"
+exit
+}

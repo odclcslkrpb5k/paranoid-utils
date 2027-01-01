@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# The installer, with the very files that would be uploaded, from a stand-in for GitHub: over nothing, over
+# another release, and with each thing wrong that it is to refuse. In the container.
+#
+#   tools/install-test <release's folder>
+{
+set -euo pipefail
+IFS=$'\n\t'
+shopt -s inherit_errexit
+
+cd "$(dirname "$0")/.."
+top=$PWD
+release=$(realpath "${1:?the folder of a release}")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export HOME=$work/home GITHUB=$work/github
+bin=$HOME/.local/bin
+mkdir -p "$HOME" "$work/tools" "$GITHUB"
+
+fail() { printf 'install-test: %s\n' "$*"; cat "$work/said"; exit 1; }
+
+# curl that only knows these releases: github/<hash>/, and github/latest.
+cat > "$work/tools/curl" <<'STUB'
+#!/usr/bin/env bash
+while (($#)); do
+  case $1 in
+    -o) out=$2; shift 2 ;;
+    --proto) shift 2 ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+way=${url#https://github.com/odclcslkrpb5k/paranoid-utils/releases/}
+case $way in
+  latest/download/*) from=latest/${way##*/} ;;
+  download/*) from=${way#download/} ;;
+  *) exit 6 ;;
+esac
+exec cp "$GITHUB/$from" "$out"
+STUB
+chmod +x "$work/tools/curl"
+export PATH=$work/tools:$PATH
+
+build=$("$release/para-convert" --version)
+build=${build#para-convert }
+cp -r "$release" "$GITHUB/$build"
+# As downloaded: nothing of it can be run yet.
+chmod 644 "$GITHUB/$build"/*
+ln -s "$build" "$GITHUB/latest"
+
+other=feedfeedfeed
+stand_in() {  # stand_in <folder> <what it says it is>: a release whose program is a script
+  mkdir "$GITHUB/$1"
+  printf '#!/bin/sh\necho "%s"\n' "$2" > "$GITHUB/$1/para-convert"
+  (cd "$GITHUB/$1" && sha256sum para-convert > SHA256SUMS)
+}
+stand_in "$other" "para-convert $other"
+
+install_it() { env "$@" bash "$top/install.sh" > "$work/said" 2>&1; }
+is_build() {
+  [[ $("$bin/para-convert" --version) == "para-convert $1" ]] || fail "it is not $1"
+  [[ $(ls -A "$bin") == para-convert ]] || fail "something else was left in $bin"
+}
+refuses() {  # refuses <what it says> <environment...>: and what was there stays
+  if install_it "${@:2}"; then fail "installed, though it should say: $1"; fi
+  grep -qF "$1" "$work/said" || fail "should say: $1"
+  is_build "$build"
+}
+
+install_it || fail "the latest can't be installed"
+is_build "$build"
+cmp "$release/para-convert" "$bin/para-convert"
+grep -qF "is not in your PATH" "$work/said" || fail "says nothing of PATH"
+printf 'P3\n1 1\n255\n1 2 3\n' > "$work/a.ppm"
+"$bin/para-convert" "$work/a.ppm" -o "$work/a.png" 2> "$work/said" || fail "what was installed doesn't work"
+install_it PARA_VERSION=$other || fail "another release can't be installed"
+is_build $other
+install_it PARA_ONLY=para-convert PATH="$bin:$PATH" || fail "one utility can't be installed"
+is_build "$build"
+if grep -F "is not in your PATH" "$work/said"; then fail "it is in the PATH"; fi
+install_it PARA_FROM="$release" PARA_PREFIX="$work/a folder" || fail "can't be installed from a folder"
+[[ -x "$work/a folder/bin/para-convert" ]] || fail "not under PARA_PREFIX"
+
+refuses "must be an absolute path" PARA_PREFIX=here
+refuses "must be a 12-character build hash" PARA_VERSION=main
+refuses "no utility called para-nothing" PARA_ONLY=para-nothing
+refuses "no utility called third-party-licences.txt" PARA_ONLY=third-party-licences.txt
+refuses "download failed" PARA_VERSION=ffffffffffff
+stand_in aaaaaaaaaaaa "para-convert bbbbbbbbbbbb"
+refuses "asked for aaaaaaaaaaaa and got bbbbbbbbbbbb" PARA_VERSION=aaaaaaaaaaaa
+stand_in cccccccccccc "para-convert cccccccccccc"
+printf '# changed\n' >> "$GITHUB/cccccccccccc/para-convert"
+refuses "checksum mismatch" PARA_VERSION=cccccccccccc
+stand_in dddddddddddd "para-convert dddddddddddd"
+sed 's/para-convert/.bashrc/' "$GITHUB/dddddddddddd/SHA256SUMS" > "$work/sums"
+cat "$work/sums" >> "$GITHUB/dddddddddddd/SHA256SUMS"
+refuses "doesn't know what to do with .bashrc" PARA_VERSION=dddddddddddd
+stand_in eeeeeeeeeeee x
+printf '#!/nonexistent\n' > "$GITHUB/eeeeeeeeeeee/para-convert"
+(cd "$GITHUB/eeeeeeeeeeee" && sha256sum para-convert > SHA256SUMS)
+refuses "doesn't run here" PARA_VERSION=eeeeeeeeeeee
+
+# Cut short anywhere, the script does nothing.
+rm -r "$bin"
+lines=$(wc -l < install.sh)
+for ((n = 1; n < lines; n += 1)); do
+  head -n "$n" install.sh | bash > "$work/said" 2>&1 || true
+  [[ ! -e $bin ]] || fail "the first $n lines did something"
+done
+printf 'install-test: all is well with %s\n' "$build"
+exit
+}

@@ -12,7 +12,25 @@ In this order, they aim to be **bulletproof** (a corrupt or malicious file is ha
 | --- | --- | --- |
 | `para-convert` | converts media files from one format to another, from arguments or a JSON request | reads 20 kinds of pictures; writes PNG, JPEG, GIF, PNM and PAM: [plan](docs/para-convert.md) |
 
-There is no release to install yet.
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/odclcslkrpb5k/paranoid-utils/main/install.sh | bash
+```
+
+This installs the latest release into `~/.local/bin`, without root. Run it again to update. The programs need nothing but Linux on
+x86_64: everything else is in them. The installer takes these, set as environment variables before `bash`, as in
+`curl … | PARA_ONLY=para-convert bash`:
+
+| Variable | Effect |
+| --- | --- |
+| `PARA_ONLY="<names>"` | Install these utilities instead of all. |
+| `PARA_VERSION=<hash>` | Install that [release](https://github.com/odclcslkrpb5k/paranoid-utils/releases) instead of the latest. |
+| `PARA_PREFIX=<dir>` | Install under `<dir>` instead of `~/.local`. |
+
+To uninstall, run `rm ~/.local/bin/para-convert`.
+
+## Use
 
 ### para-convert
 
@@ -45,6 +63,8 @@ docker compose run --build --rm check          # every check
 docker compose run --build --rm prove-checks   # plants a bug for each check, and sees it caught
 docker compose run --build --rm supply-chain   # known vulnerabilities, from the network
 ```
+
+Every commit on `main` becomes a release once GitHub has run all of these on it (`.github/workflows/check.yml`).
 
 If your user is not number 1000, set `HOST_UID` and `HOST_GID` as `compose.yaml` shows. What is imported, and why:
 [docs/dependencies.md](docs/dependencies.md).

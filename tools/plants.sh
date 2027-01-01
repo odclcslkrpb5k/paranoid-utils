@@ -103,3 +103,6 @@ plant_odd_facts() { sed -i 's/\[_, _, 0, 0 | 1\]/[_, _, _, 0 | 1]/' crates/conve
 plant_read_while_written() { sed -i 's/readers.iter().any(|own| own != number)/readers.iter().all(|own| own == number)/' "$parent"; }
 plant_new_folder_twice() { sed -i 's/Component::ParentDir => drop(name.pop()),/Component::ParentDir => name.push(".."),/' "$parent"; }
 plant_answer_unbounded() { sed -i 's/told_length(place).saturating_mul(2)/told_length(place).min(1)/' "$parent"; }
+plant_depth_lost() { sed -i 's/matches!(self, Self::Png | Self::Pnm | Self::Pam)/matches!(self, Self::Pnm | Self::Pam)/' "$format"; }
+plant_phone_photo_turned_twice() { sed -i 's/if picture.orientation != 1 || picture.is_turned {/if picture.orientation != 1 {/' "$child"; }
+plant_tiff_exif_lost() { sed -i 's/exif: paranoid_tiff::exif(data, own)?,/exif: paranoid_tiff::exif(data, own)?.filter(Vec::is_empty),/' crates/convert/src/decode.rs; }

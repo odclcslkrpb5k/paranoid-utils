@@ -177,7 +177,11 @@ impl Settings {
     }
 
     pub(crate) fn limits(&self) -> Limits {
-        Limits { pixels: self.max_pixels.unwrap_or(USUAL_PIXELS), work: MOST_WORK }
+        Limits {
+            pixels: self.max_pixels.unwrap_or(USUAL_PIXELS),
+            work: MOST_WORK,
+            is_deep: self.to.is_some_and(Format::holds_depth),
+        }
     }
 
     /// Sets an option from a JSON value.
