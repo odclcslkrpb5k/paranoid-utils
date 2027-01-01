@@ -93,7 +93,7 @@ plant_pages_not_told() { sed -i 's/count: tiff.map_or(1, Tiff::pages),/count: ti
 plant_incomplete_not_told() { sed -i 's/picture.missing.is_damaged || picture.missing.is_limited/picture.missing.is_limited/' "$child"; }
 plant_same_file_twice() { sed -i 's/taken.insert(true_name(path), number)/taken.insert(true_name(path).join(path), number)/' "$parent"; }
 plant_killed_not_told() { sed -i 's/_ => failed(ended(status)),/_ => failed(Fault::new(Code::Corrupt, ended(status).message)),/' "$parent"; }
-plant_private_file_shown() { sed -i 's/^        file.set_permissions(old.permissions).map_err(wrong)?;/        if old.permissions.readonly() {\n            return Err(exists(path));\n        }/' "$parent"; }
+plant_private_file_shown() { sed -i 's/file.set_permissions(old.permissions)/file.metadata().map(|own| own.permissions() == old.permissions).map(drop)/' "$parent"; }
 plant_device_replaced() { sed -i 's/if !about.is_file() {/if about.is_dir() {/' "$parent"; }
 plant_raises_limits() { sed -i 's/most.min(old.current).min(old.most)/most.max(old.current.min(1)).max(old.most.min(1))/' "$confine"; }
 plant_lasts_for_ever() { sed -i 's/alarm(limits.lasting);/alarm(limits.lasting.saturating_mul(1024));/' "$confine"; }
