@@ -59,11 +59,12 @@ child=crates/convert/src/child.rs
 parent=crates/convert/src/parent.rs
 program=crates/convert/src/main.rs
 
-plant_child_not_confined() { sed -i 's/Some(settings) => confine(limits(&settings))/Some(settings) => Ok::<(), para_confine::Error>(drop(limits(\&settings)))/; /^use para_confine::confine;$/d' "$child"; }
-plant_parent_panics() { sed -i 's/^    let at_once = request.at_once;/    assert!(std::hint::black_box(request.jobs.is_empty()), "planted");\n&/; s/^    catch_unwind(work).unwrap_or_else(|_panic| {/    Ok::<_, ()>(work()).unwrap_or_else(|_panic| {/; s/^use std::panic::{AssertUnwindSafe, catch_unwind};/use std::panic::AssertUnwindSafe;/' "$program"; }
-plant_option_ignored() { sed -i 's/Key::Strict => self.strict.map(Value::from)/Key::Strict => self.strip.map(Value::from)/' crates/convert/src/options.rs; }
+plant_child_not_confined() { sed -i 's/^    filter::turn_on()$/    if limits.seconds == 0 { filter::turn_on() } else { Ok(()) }/' "$confine"; }
+plant_parent_panics() { sed -i 's/^    let at_once = request.at_once;/    assert!(std::hint::black_box(request.jobs.is_empty()), "planted");\n&/; s/^        let fault = Fault::new(Code::ConverterCrashed, "para-convert has/        assert!(std::hint::black_box(false), "planted");\n&/' "$program"; }
+plant_option_ignored() { sed -i 's/Key::Strict => self.strict.map(Value::from)/Key::Strict => self.strict.map(|own| Value::from(!own))/' crates/convert/src/options.rs; }
 plant_report_trusted() { sed -i 's/find(|(own, _)| own == code)/find(|(own, _)| own != code)/' "$child"; }
-plant_overwrites() { sed -i 's/if !is_forced \&\& fs::symlink_metadata(path).is_ok()/if !is_forced \&\& fs::symlink_metadata(path).is_err()/' "$parent"; }
+# Both guards: the look before the work, and the link that fails if the name is taken by its end.
+plant_overwrites() { sed -i 's/if !is_forced \&\& fs::symlink_metadata(path).is_ok()/if !is_forced \&\& path.as_os_str().is_empty()/; s/^    if is_forced {$/    if is_forced || !path.as_os_str().is_empty() {/' "$parent"; }
 plant_leaves_temporary() { sed -i 's/^            drop(fs::remove_file(path));$/            drop(path);/' "$parent"; }
 plant_waits_for_a_pipe() { sed -i 's/^const OPEN_FLAGS: i32 = 0o4000 | 0o400;/const OPEN_FLAGS: i32 = 0o400;/' "$parent"; }
 plant_turned_the_wrong_way() { sed -i 's/^        6 => (true, false, true),/        6 => (true, true, false),/; s/^        8 => (true, true, false),/        8 => (true, false, true),/' crates/convert/src/picture.rs; }

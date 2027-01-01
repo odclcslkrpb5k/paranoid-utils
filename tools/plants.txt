@@ -5,8 +5,8 @@ uncounted: Cargo.lock
 quick-step: format > *.rs > rustfmt --check {changed}
 quick-step: format > rustfmt.toml > cargo fmt --all --check
 named-in: tests > *.rs
-places: child_not_confined > 2
-places: parent_panics > 3
+places: parent_panics > 2
+places: overwrites > 2
 places: turned_the_wrong_way > 2
 
 unreviewed_tool|tool reviews|docs/tool-reviews.md has no "## 0{40}"
