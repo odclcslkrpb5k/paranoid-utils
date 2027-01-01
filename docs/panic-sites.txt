@@ -1,0 +1,21 @@
+# The ways a release build can still panic or abort, each looked at (AD-2). Written by `panic-sites --record`.
+#
+# para-json. handle_error and handle_alloc_error are memory running out: what one document can ask for is held
+# to some 100 MB by Limits, in the process that reads requests, which reads no media. The rest is the standard
+# library's own: a BTreeSet checking its own nodes, and a count of line ends, which Limits::bytes keeps small.
+para-json: <para_json::read::Reader>::array -> alloc::raw_vec::handle_error (through <alloc::vec::Vec>::push)
+para-json: <para_json::read::Reader>::object -> alloc::alloc::handle_alloc_error (through <alloc::collections::btree::set::BTreeSet>::insert)
+para-json: <para_json::read::Reader>::object -> alloc::raw_vec::handle_error (through <alloc::string::String as core::clone::Clone>::clone)
+para-json: <para_json::read::Reader>::object -> alloc::raw_vec::handle_error (through <alloc::vec::Vec>::push)
+para-json: <para_json::read::Reader>::object -> core::option::unwrap_failed (through <alloc::collections::btree::set::BTreeSet>::insert)
+para-json: <para_json::read::Reader>::object -> core::option::unwrap_failed (through core::ptr::drop_glue)
+para-json: <para_json::read::Reader>::object -> core::panicking::panic (through <alloc::collections::btree::set::BTreeSet>::insert)
+para-json: <para_json::read::Reader>::object -> core::slice::index::slice_index_fail (through <alloc::collections::btree::set::BTreeSet>::insert)
+para-json: <para_json::read::Reader>::object -> llvm.trap (through <alloc::collections::btree::set::BTreeSet>::insert)
+para-json: <para_json::read::Reader>::object -> llvm.trap (through core::ptr::drop_glue)
+para-json: <para_json::read::Reader>::string -> alloc::raw_vec::handle_error (through <alloc::string::String>::push)
+para-json: <para_json::read::Reader>::string -> alloc::raw_vec::handle_error (through <alloc::string::String>::push_str)
+para-json: <para_json::value::Number>::from_json -> alloc::raw_vec::handle_error (through <str as alloc::borrow::ToOwned>::to_owned)
+para-json: <para_json::value::Value as core::convert::From<&str>>::from -> alloc::raw_vec::handle_error (through <str as alloc::borrow::ToOwned>::to_owned)
+para-json: <para_json::value::Value as core::convert::From<u64>>::from -> alloc::raw_vec::handle_error (through <u64 as alloc::string::ToString>::to_string)
+para-json: para_json::read::locate -> core::panicking::panic_const::panic_const_add_overflow (through <core::str::iter::Matches as core::iter::traits::iterator::Iterator>::count)

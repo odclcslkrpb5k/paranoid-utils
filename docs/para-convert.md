@@ -1,9 +1,17 @@
 # para-convert: plan
 
-Status: **draft for the owner's review, 2027-01-01.** No code exists yet.
+Status: **approved by the owner, 2027-01-01.** Being built: §9 says how far.
 
 Converts media files from one format to another, from a command line or from a JSON request. Pictures
 first; sound and film when [paranoid-codecs](https://github.com/odclcslkrpb5k/paranoid-codecs) can write them.
+
+## Goals, in order
+
+1. **Bulletproof.** A corrupt or malicious file is handled cleanly, whatever it holds.
+2. **Accurate.** Never at the cost of safety.
+3. **Fast.** As fast as it can be without giving up accuracy.
+
+They settle conflicts: a check that costs time stays, and a faster way that changes a pixel is not taken.
 
 ## 1. What it stands on
 
@@ -15,7 +23,8 @@ first; sound and film when [paranoid-codecs](https://github.com/odclcslkrpb5k/pa
 - **Most decoders return 8 bits a sample.** PNG keeps the high byte of 16, TIFF and PNM round. So a 16-bit
   PNG converted to PNG loses depth, whatever the encoder can do. AVIF, HEIC, JPEG XL, EXR, HDR and DDS also
   offer `Light`, which holds more.
-- **Nothing in the family manages colour or resamples to any size.** §6 says what follows from that.
+- **Colour can be managed.** The family's PDF viewer, Mainsheet, has a reader of ICC profiles and a CMYK table with no
+  dependencies, which could be shared. Nothing in the family resamples to any size. See §6.
 
 ## 2. Use
 
@@ -38,7 +47,7 @@ para-convert --schema                             # JSON Schema of request and a
 | `--from` | `from` | format to read; default from content. TGA has no signature: extension or this |
 | `-q`, `--quality` | `quality` | 1 to 100, for formats that have it |
 | `--background` | `background` | `#rrggbb` behind transparency where the target has none; default white |
-| `--frame` | `frame` | which frame of an animation or picture of an icon, from 1 |
+| `--frame` | `frame` | which frame of an animation or picture of an icon, from 1; default the first, with a warning if there are more |
 | `--strip` | `strip` | leave out EXIF and XMP (place, camera); the colour profile stays |
 | `--force` | `force` | replace an existing output |
 | `--allow-damaged` | `allow_damaged` | convert as much of a damaged file as can be read |
@@ -109,7 +118,7 @@ and `"input_lossy": true`.
 
 - The answer is built whole, then written once. Nothing else can write to standard output: `print_stdout` is
   denied.
-- **Each file is converted in a child process**, this same program started again. A panic, an abort when memory
+- **Each file is converted in a confined child process** (§4), this same program started again. A panic, an abort when memory
   runs out, or the kernel killing it takes the child; the parent reports `converter_crashed` for that file and
   goes on with the rest. In one process, a failed allocation in Rust aborts and leaves half an answer or none.
 - What remains: the parent itself being killed, or standard output being closed. Nobody can answer then, and
@@ -118,7 +127,20 @@ and `"input_lossy": true`.
 Exit status, in both modes: **0** all converted, **1** at least one failed, **2** the request was wrong and
 nothing was touched.
 
-## 4. Files
+## 4. Files and the child process
+
+The parent opens files and never looks inside them. The child looks inside and can open nothing:
+
+- Its standard input is the file to read, its standard output the temporary file to write, its standard error a pipe for
+  its report. The parent opens all three, so the child needs no path and no right to open one.
+- Before it reads a byte it limits its own memory, processor time and output size, and turns on a system-call filter:
+  read from 0, write to 1 and 2, memory, and exit. Any other call kills it. If that cannot be turned on, it ends with
+  `not_confined`, and nothing is converted.
+- So code run by a hostile file, were a decoder to allow that, could write a bad picture or a false report, and no more. The
+  parent parses the report as untrusted, with limits.
+
+Files:
+
 
 - An existing output is refused without `--force`. Two jobs with one output are refused before any work.
 - Output goes to a temporary file beside its place, `sync_all`, then into place: `rename` with `--force`, and
@@ -137,22 +159,23 @@ nothing was touched.
 | more colours than a GIF has | reduced, warn | error |
 | a colour profile, EXIF or XMP | dropped, warn | error |
 | CMYK | approximate RGB, warn | error |
-| **frames of an animation, other pictures of an icon** | **error that names `--frame`** | error |
+| frames of an animation, other pictures of an icon | the first, warn; `--frame 1` says it is meant, and is silent | error |
 | **rest of a damaged file** | **error that names `--allow-damaged`** | error |
 
-Losing shades is what such a conversion is. Losing most of the content is a surprise, so it has to be asked for.
+A damaged file is the exception, since what is missing cannot be got by asking again with another option.
 
 Kept wherever the target can: profile, EXIF, XMP, density. EXIF orientation is applied to the pixels, and the
-copied tag set to 1, so no viewer turns the picture twice. **EXIF is kept by default, place included**;
-`--strip` removes it.
+copied tag set to 1, so no viewer turns the picture twice. **EXIF is kept by default, place included**
+(owner, 2027-01-01); `--strip` removes it.
 
 ## 6. Left out, on purpose
 
 - **Resizing.** Likely the next thing wanted, but it needs a resampler written from scratch, and its own
   decisions (gamma, filters). After the first release.
   Until then an SVG is drawn at the size it names itself.
-- **Converting between colour profiles.** Needs a colour engine. Until one exists, a profile is carried or
-  dropped with a warning. A Display P3 photo made into a GIF will look a little dull.
+- **Converting between colour profiles, in the first release.** A profile is carried, or dropped with a warning, and a
+  Display P3 photo made into a GIF looks a little dull. That falls short of goal 2, so it comes right after, with
+  Mainsheet's colour code if its owner session agrees to share it. CMYK then gets that code's better table too.
 - **Options for sound and film.** Those need encoders *and* writers of MP4 or Matroska, and none is begun. The
   format table is by family (picture, sound, film), so adding one does not change the JSON; nothing else is built
   ahead.
@@ -163,11 +186,12 @@ copied tag set to 1, so no viewer turns the picture twice. **EXIF is kept by def
 ```
 crates/json      JSON reader and writer. Bytes in, values out; depth, size and count limited before spending
 crates/cli       what every CLI utility shares: argument table, text or JSON answers, exit codes, safe file writing
-crates/convert   para-convert: format registry, job planning, losses, orientation, the child process
+crates/confine   what the child gives up before it reads: limits and the system-call filter
+crates/convert   para-convert: format registry, job planning, losses, orientation
 ```
 
-- `json` and the parts that read files' metadata carry the appendix's no-panic lint block. `unsafe_code = "forbid"`
-  everywhere.
+- `json` and the parts that read files' metadata carry the appendix's no-panic lint block. `unsafe` is forbidden
+  everywhere but in `confine`, which calls three functions of the C library that Rust programs are linked with anyway.
 - **Dependencies linked in: paranoid-codecs, at one full commit, and nothing else.** No serde, no clap. Tests
   only: `proptest`, as in the whole family.
 - HEIC is behind a feature, off in a plain build and on in releases, as in the family's image viewer: HEVC is
@@ -203,14 +227,10 @@ replaced; written beside, then renamed. Two differences:
 
 Steps 1 and 2 wait for nobody.
 
-## 10. For the owner to decide
+## 10. Decided by the owner (2027-01-01)
 
-Each has a default, which is what gets built without another word.
-
-1. **EXIF, place included, is kept** unless `--strip`. The other way is safer for pictures put online, and loses
-   data silently from archives.
-2. **An animation into a still format is an error** that names `--frame`, rather than taking the first frame with a
-   warning.
-3. **Releases are built and published by GitHub Actions** after the gate passes there. Quoin publishes from a workstation.
-   This costs a workflow that may write releases.
-4. **HEIC is on in release builds.**
+1. EXIF is kept by default, place included.
+2. An animation into a still format takes the first frame, with a warning; `--frame 1` avoids the warning.
+3. Releases are built and published by GitHub Actions.
+4. HEIC is on in release builds.
+5. The goals at the top, and their order.

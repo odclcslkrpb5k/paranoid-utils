@@ -1,0 +1,40 @@
+# One planted bug per check, and what must catch it: `name|gate step|reason` (TS-5). A new check in
+# the gate gets a line here and a function in tools/plants.sh.
+ceiling-seconds: 600
+uncounted: Cargo.lock
+quick-step: format > *.rs > rustfmt --check {changed}
+quick-step: format > rustfmt.toml > cargo fmt --all --check
+named-in: tests > *.rs
+
+unreviewed_tool|tool reviews|docs/tool-reviews.md has no "## 0{40}"
+inexact_pin|structure|not an exact pin: proptest
+uninherited_dependency|structure|not inherited from the workspace: proptest
+short_git_commit|structure|a git dependency with no full commit
+forgotten_crate|structure|panic-crates.txt: list para-json, or say why not
+unjustified_dependency|structure|docs/dependencies.md: says nothing of planted
+member_without_lints|workspace lints|crates/json/Cargo.toml: has no "\[lints\] workspace = true"
+hidden_character|hidden characters|crates/json/src/lib.rs:[0-9]+: a literal U\+202E
+unexplained_constant|constants|PLANTED has no comment
+secret|secrets|AKIA
+unquoted_variable|shell scripts|SC2086
+script_not_executable|shell scripts|tools/deny: not committed executable
+stale_plant|plants still apply|unformatted +the plant changed nothing
+unformatted|format|^Diff in .*/json/src/write.rs
+unwrap|clippy|used `unwrap\(\)` on
+unsafe_block|clippy|usage of an `unsafe` block
+unchecked_sum|clippy|arithmetic operation that can potentially result in unexpected side-effects
+manifest_warning|clippy|unused manifest key: package.planted
+refused_licence|dependencies|license is not explicitly allowed
+dev_dependencies_unseen|dependencies|< proptest@
+debug_only|release build|planted: not in release
+new_panic|panic sites|new: +para-json: <para_json::read::Reader>::run
+depth_off_by_one|tests|limits_hold_at_their_edge
+names_not_counted|tests|limits_hold_at_their_edge
+repeated_member|tests|each_fault_is_named
+leading_zero|tests|each_fault_is_named
+number_python_refuses|tests|python_reads_and_refuses_the_same
+unescaped_control|tests|every_control_character_is_escaped_and_reads_back
+terminal_control|tests|what_is_read_is_written_the_same
+wrong_column|tests|a_fault_says_where_it_is
+endless_loop|tests|TIMEOUT .*space_and_a_byte_order_mark_mean_nothing
+lost_test|test floor|para-json::json has 12 tests and a floor of 13
