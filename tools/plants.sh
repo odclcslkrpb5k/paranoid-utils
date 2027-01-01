@@ -110,7 +110,7 @@ plant_damaged_exif_not_told() { sed -i 's/tells_notes: exif.is_some() || !has_ex
 plant_talk_not_allowed() { sed -i 's/unless(0, 1), answer(ALLOW), unless(talk, 1)/unless(0, 1), answer(ALLOW), unless(0, 1)/' "$filter"; }
 plant_other_font_not_told() { sed -i 's/Ok(Picture { missing, is_font_other: fonts.is_other(),/Ok(Picture { missing, is_font_other: !fonts.is_other(),/' crates/convert/src/decode.rs; }
 plant_font_index_lost() { sed -i 's/^        at = at.saturating_add(length);/        at = at.saturating_add(length).saturating_add(1);/' crates/convert/src/fonts.rs; }
-plant_packed_damage_not_told() { sed -i 's/end.starts_with(&sum) && end.ends_with(&length)/end.starts_with(\&sum)/' crates/convert/src/gzip.rs; }
+plant_packed_damage_not_told() { sed -i 's/let is_sound = \(.*\)end.ends_with(&length));/let is_sound =\n            \1end.ends_with(\&length[..0]));/' crates/convert/src/gzip.rs; }
 plant_no_family_is_one() { sed -i 's/Wanted::Name("")))/Wanted::Name("?")))/' crates/convert/src/talk.rs; }
 plant_font_not_skipped() { sed -i 's/^                skip(talk, length)?;/                skip(talk, length.min(1))?;/' crates/convert/src/talk.rs; }
 plant_folders_seen_forgotten() { sed -i 's/self.seen.insert((own.dev(), own.ino()))/self.seen.insert((own.dev(), depth.into()))/' crates/convert/src/fonts.rs; }
