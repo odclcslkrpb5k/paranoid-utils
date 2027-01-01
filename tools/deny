@@ -30,5 +30,7 @@ if [[ "$seen" != "$built" ]]; then
 fi
 cargo deny --manifest-path "$copy/Cargo.toml" --offline --locked check bans licenses sources
 printf '%s packages\n' "$(wc -l <<<"$built")"
+# The fuzz targets' packages, which are all ordinary dependencies there.
+cargo deny --manifest-path fuzz/Cargo.toml --offline --locked --config deny.toml check bans licenses sources
 exit
 }

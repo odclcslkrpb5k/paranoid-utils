@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Runs every target of fuzz/ for so many seconds each (default 60), all at once, in the image that has the nightly
+# compiler: docker compose run --build --rm fuzz [seconds]. What they find out is kept in .cache/fuzz/corpus. An
+# input that is a fault fails the run, and is in .cache/fuzz/crashes: make a test of it.
+{
+set -euo pipefail
+IFS=$'\n\t'
+
+cd "$(dirname "$0")/.."
+seconds=${1:-60}
+# libFuzzer takes 0 for no end.
+[[ $seconds =~ ^[1-9][0-9]*$ ]] || { printf 'fuzz: how many seconds, not: %s\n' "$seconds"; exit 2; }
+work=$PWD/.cache/fuzz
+export CARGO_TARGET_DIR=$work/target
+mkdir -p "$work/crashes"
+targets=$(cargo "+$FUZZ_NIGHTLY" fuzz list --fuzz-dir fuzz)
+cargo "+$FUZZ_NIGHTLY" fuzz build --fuzz-dir fuzz --release
+
+# Seeds: for pictures the samples of the tests, each for every format that can be written, which the first byte says; else a
+# few words of each kind.
+seeds=$work/seeds
+rm -rf "$seeds"
+mkdir -p "$seeds"/{convert,json,request,talk}
+for sample in crates/convert/tests/fixtures/*.*; do
+  name=${sample##*/}
+  # To PNG, JPEG, GIF, PNM and PAM; and damaged ones allowed, by the second byte's fourth bit.
+  for to in 0 1 2 3 4; do printf '%b' "\\x0$to\\x08" | cat - "$sample" > "$seeds/convert/$name-$to"; done
+done
+json='{"defaults":{"to":"png","strict":true},"jobs":[{"input":"a","quality":9,"background":"#00ff00"}],"jobs_at_once":2}'
+printf '%s' "$json" > "$seeds/json/request"
+printf '[1,-0.5e+3,"\\u00e9\\ud83d\\ude00\\n",null,{"a":[]}]' > "$seeds/json/kinds"
+printf '%s' "$json" > "$seeds/request/json"
+printf 'a.png\0-o\0out/\0--to=jpeg\0-q\0%s\0--json' 85 > "$seeds/request/arguments"
+printf '{"families":[{"name":"Arial"},{"generic":"serif"}],"weight":400,"width":5,"italic":false,"character":"A"}' > "$seeds/talk/question"
+printf '{"from":"png","width":1,"height":2,"bytes_in":3,"bytes_out":4,"warnings":[{"code":"left_out","message":""}],"error":{"code":"corrupt","message":"x"}}' > "$seeds/talk/report"
+
+pids=() names=()
+for name in $targets; do
+  mkdir -p "$work/corpus/$name"
+  # 2 GiB is libFuzzer's own share; the longest input lies beyond every sample.
+  "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/$name" -max_total_time="$seconds" -timeout=10 \
+    -rss_limit_mb=2048 -max_len=65536 -print_final_stats=1 -artifact_prefix="$work/crashes/$name-" \
+    "$work/corpus/$name" "$seeds/$name" > "$work/$name.log" 2>&1 &
+  pids+=("$!") names+=("$name")
+done
+((${#names[@]} > 0)) || { printf 'fuzz: no targets\n'; exit 1; }
+bad=0
+for i in "${!pids[@]}"; do
+  log=$work/${names[i]}.log
+  if ! wait "${pids[i]}"; then
+    printf 'FAULT %-8s .cache/fuzz/%s.log, .cache/fuzz/crashes/\n' "${names[i]}" "${names[i]}"
+    tail -n 30 "$log"
+    bad=1
+    continue
+  fi
+  # Loading what was saved can take all the time, and the run still ends well: then nothing was tried.
+  begun=$(sed -nE 's/^#([0-9]+)\s+INITED.*/\1/p' "$log")
+  ended=$(sed -nE 's/^#([0-9]+)\s+DONE.*/\1/p' "$log")
+  if ! [[ $begun =~ ^[0-9]+$ && $ended =~ ^[0-9]+$ ]] || ((ended <= begun)); then
+    printf 'FAULT %-8s tried nothing new: %s inputs of %s\n' "${names[i]}" "$ended" "$begun"
+    bad=1
+    continue
+  fi
+  printf 'ok    %-8s %s inputs beyond %s\n' "${names[i]}" "$((ended - begun))" "$begun"
+done
+exit "$bad"
+}

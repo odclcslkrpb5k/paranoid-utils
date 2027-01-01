@@ -35,7 +35,7 @@ step "structure" tools/structure
 step "workspace lints" rust-checks workspace-lints
 # The samples of pictures, each kind by name: each has to be binary indeed.
 binary=()
-for kind in avif bmp dds exr heic ico jpg jxl nef psd qoi tga tif webp xcf; do
+for kind in avif bmp dds exr heic ico jpg jxl nef psd qoi tga tif ttf webp xcf; do
   binary+=(--binary "crates/convert/tests/fixtures/*.$kind")
 done
 step "hidden characters" rust-checks hidden-chars "${binary[@]}"

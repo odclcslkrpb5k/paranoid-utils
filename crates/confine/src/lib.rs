@@ -10,6 +10,7 @@
 mod filter;
 
 use std::ffi::{c_int, c_long, c_uint, c_ulong};
+use std::os::fd::BorrowedFd;
 use std::{fmt, io, panic};
 
 /// What a confined process may take of the machine.
@@ -87,9 +88,11 @@ unsafe extern "C" {
 /// Confines this process for good. Panics are silent from here on unless the caller reports them, as
 /// what prints their message may make calls that are no longer allowed.
 ///
+/// `talk` may be read and written too: a socket to whoever started this.
+///
 /// # Errors
 /// [`Error`], and then the process must end without having read anything.
-pub fn confine(limits: Limits) -> Result<(), Error> {
+pub fn confine(limits: Limits, talk: Option<BorrowedFd<'_>>) -> Result<(), Error> {
     panic::set_hook(Box::new(|_| {}));
     control("ending with the one that started it", PR_SET_PDEATHSIG, SIGKILL)?;
     // Nothing that is still allowed can put it off.
@@ -100,7 +103,7 @@ pub fn confine(limits: Limits) -> Result<(), Error> {
     limit("the limit of memory", RLIMIT_AS, limits.memory)?;
     control("being closed to other processes", PR_SET_DUMPABLE, 0)?;
     control("no new rights", PR_SET_NO_NEW_PRIVS, 1)?;
-    filter::turn_on()
+    filter::turn_on(talk)
 }
 
 fn limit(step: &'static str, resource: c_int, most: u64) -> Result<(), Error> {

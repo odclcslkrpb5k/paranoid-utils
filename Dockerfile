@@ -1,6 +1,6 @@
 # The whole build and check environment: a workstation needs only Docker (TC-9). Every input is
 # pinned (TC-3). The tree is mounted, never copied in.
-FROM rust:1.99.1@sha256:931c2c0531a8b143e044f0f3914dfe802f15bb3d1955f0b657e9359327ac2ffc
+FROM rust:1.99.1@sha256:931c2c0531a8b143e044f0f3914dfe802f15bb3d1955f0b657e9359327ac2ffc AS tools
 
 # The second is for releases, which have the C library in them: tools/release.
 RUN rustup component add clippy rustfmt && rustup target add x86_64-unknown-linux-musl
@@ -33,3 +33,10 @@ RUN env -u CARGO_TARGET_DIR cargo install --locked --root /usr/local \
 ENV HOME=/tmp CARGO_HOME=/work/.cache/cargo
 WORKDIR /work
 CMD ["./check"]
+
+# Fuzzing: a nightly compiler, as libFuzzer needs its -Z flags. On top of the other image, which does without.
+FROM tools AS fuzz
+ARG FUZZ_NIGHTLY=nightly-2026-10-15 CARGO_FUZZ=0.13.2
+RUN export CARGO_HOME=/usr/local/cargo && rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal \
+ && env -u CARGO_TARGET_DIR cargo install --locked --root /usr/local "cargo-fuzz@$CARGO_FUZZ"
+ENV FUZZ_NIGHTLY=$FUZZ_NIGHTLY

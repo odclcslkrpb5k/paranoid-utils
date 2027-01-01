@@ -181,6 +181,8 @@ pub(crate) struct Picture {
     pub(crate) is_deeper: bool,
     /// Its colours were made from inks by a rule of thumb.
     pub(crate) is_from_inks: bool,
+    /// Its text is in another font than it names.
+    pub(crate) is_font_other: bool,
     pub(crate) notes: Notes,
     /// Whether the decoder can tell if there is EXIF or XMP.
     pub(crate) tells_notes: bool,
@@ -196,6 +198,7 @@ impl Picture {
             count: 1,
             is_deeper: false,
             is_from_inks: false,
+            is_font_other: false,
             notes: Notes::default(),
             tells_notes: true,
         }

@@ -2,6 +2,8 @@
 
 use paranoid_pixels::Channels;
 
+use crate::gzip;
+
 /// A format of pictures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Format {
@@ -74,7 +76,7 @@ pub(crate) static FORMATS: [Facts; 21] = [
             "sr2",
         ],
     ),
-    read(Format::Svg, "svg", &["svg"]),
+    read(Format::Svg, "svg", &["svg", "svgz"]),
 ];
 
 impl Format {
@@ -139,6 +141,8 @@ impl Format {
             [b'I', b'I', b'*' | b'+', 0, ..] | [b'M', b'M', 0, b'*' | b'+', ..] => Some(Self::Tiff),
             [b'P', b'7', b'\n' | b'\r', ..] => Some(Self::Pam),
             [b'P', b'1'..=b'6', space, ..] if space.is_ascii_whitespace() => Some(Self::Pnm),
+            // Gzip: of all that is read here, only drawings are packed so.
+            _ if data.starts_with(gzip::MARK) => Some(Self::Svg),
             [0, 0, 1 | 2, 0, ..] if is_icon(data) => Some(Self::Ico),
             _ => of_brands(data).or_else(|| is_svg(data).then_some(Self::Svg)),
         }

@@ -38,6 +38,24 @@ fn it_can_read_its_input_hold_memory_and_answer() {
 }
 
 #[test]
+fn it_can_talk_both_ways_on_one_socket() {
+    use std::io::Read;
+    let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let process = Command::new(env!("CARGO_BIN_EXE_try-confined"))
+        .arg("talk")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(std::os::fd::OwnedFd::from(theirs))
+        .spawn()
+        .unwrap();
+    let mut heard = [0; 5];
+    ours.read_exact(&mut heard).unwrap();
+    assert_eq!(&heard, b"hello");
+    ours.write_all(b"there").unwrap();
+    assert_eq!(process.wait_with_output().unwrap().stdout, b"there");
+}
+
+#[test]
 fn memory_beyond_the_limit_is_refused_and_not_deadly() {
     assert_eq!(succeeds("too much memory").1, "50331648 true");
 }

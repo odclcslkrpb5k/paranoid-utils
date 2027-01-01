@@ -48,6 +48,10 @@ if git grep --untracked -n unsafe_code -- crates ':!crates/confine/src'; then
   printf 'unsafe code is for crates/confine alone\n'
   bad=1
 fi
+if grep -E '^[A-Za-z0-9_-]+ *= *("[^=]|\{ *(version|git))' fuzz/Cargo.toml | grep -vE '^(name|path|version|edition|license|unsafe_code) *='; then
+  printf 'fuzz/Cargo.toml: not an exact pin, or not a path into this repository\n'
+  bad=1
+fi
 if (($(grep -o 'paranoid-codecs", rev = "[^"]*"' Cargo.toml | sort -u | wc -l) != 1)); then
   printf 'Cargo.toml: paranoid-codecs at more than one commit\n'
   bad=1

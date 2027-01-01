@@ -4,6 +4,7 @@ use std::error::Error;
 use std::fs::File;
 use std::hint::black_box;
 use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
 use std::process::{Command, ExitCode};
 
 use para_confine::{Limits, confine};
@@ -55,8 +56,19 @@ fn attempt(what: &str, mut other: &File) -> Result<(), Box<dyn Error>> {
 fn run() -> Result<(), Box<dyn Error>> {
     let what = std::env::args().nth(1).unwrap_or_default();
     let other = File::options().read(true).write(true).open("/dev/null")?;
-    confine(LIMITS)?;
-    attempt(&what, &other)?;
+    // Something that it may talk on: what is its standard error, by another number.
+    let mut talk = File::from(io::stderr().as_fd().try_clone_to_owned()?);
+    confine(LIMITS, Some(talk.as_fd()))?;
+    if what == "talk" {
+        let mut heard = [0; 5];
+        talk.write_all(b"hello")?;
+        talk.read_exact(&mut heard)?;
+        io::stdout().write_all(&heard)?;
+        io::stdout().flush()?;
+    } else {
+        attempt(&what, &other)?;
+    }
+    std::mem::forget(talk);
     // Closing it is not allowed, and is left to the system.
     std::mem::forget(other);
     Ok(())

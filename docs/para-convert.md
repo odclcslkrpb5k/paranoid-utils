@@ -130,10 +130,13 @@ nothing was touched.
 
 The parent opens files and never looks inside them. The child looks inside and can open nothing:
 
-- Its standard input is the file to read, its standard output the temporary file to write, its standard error a pipe for
+- Its standard input is the file to read, its standard output the temporary file to write, its standard error a socket for
   its report. The parent opens all three, so the child needs no path and no right to open one.
+- A drawing names fonts, and the child asks for each on that socket. The parent looks through the fonts that are installed, when the
+  first is wanted, reading the few tables of each that name and describe it, and sends the file of the one that is nearest as CSS has
+  it. A child that a hostile file took over could so read fonts, of 512 MB together at most, and nothing else.
 - Before it reads a byte it limits its own memory, processor time, output size and how long it may last (an hour), and turns on a
-  system-call filter: read from 0, write to 1 and 2, memory of no file, and exit. Limits that were lower already stay. It ends with the
+  system-call filter: read from 0, write to 1 and 2, both on the socket, memory of no file, and exit. Limits that were lower already stay. It ends with the
   parent. Any other call kills it. If that cannot be turned on, it ends with
   `not_confined`, and nothing is converted.
 - So code run by a hostile file, were a decoder to allow that, could write a bad picture or a false report, and no more. The
@@ -165,7 +168,8 @@ Files:
 | CMYK | approximate RGB, warn | error |
 | frames of an animation, other pictures of an icon, pages of a TIFF | the one that programs for still pictures show, warn; `--frame` says which is meant, and is silent | error |
 | EXIF or XMP that is there and cannot be read yet: PSD, XCF, raw, GIF | not in the output, warn | error |
-| what a decoder does not support, such as text in SVG | left out, warn | error |
+| a font that a drawing names and that is not installed | another is used, warn | error |
+| what a decoder does not support | left out, warn | error |
 | **rest of a damaged file** | **error that names `--allow-damaged`**, with which it is a warning | error |
 
 Mostly the picture shown by default is the first. An icon gives its largest, and an animated PNG or HEIC may have a picture of its own for
@@ -211,7 +215,8 @@ crates/convert   para-convert: options, requests, formats, losses, the two proce
 - HEIC is always built in: releases are to have it, and a build without it would be one more to check. HEVC is under
   patents, which is for whoever distributes to weigh.
 - Gate: the standard's `starters/rust`, in Docker, with plants, panic sites and test floors, run by GitHub on
-  `main`, on sessions' branches, and every day. To be fuzzed: JSON, the argument parser, the whole conversion (§9).
+  `main`, on sessions' branches, and every day. Fuzzed with every push, and longer every day: JSON, requests and arguments, what the two
+  processes say to each other, and the whole conversion, whose output has to be read again at the same size.
 - The promises above are tested as properties, from outside, on the built program: any bytes at all on standard
   input give one valid JSON object, judged by a JSON parser that is not ours (Python's, in the test image); and
   a child that aborts or is killed is told of.
@@ -243,12 +248,10 @@ replaced; written beside, then renamed. Two differences:
 
 Still missing from step 2:
 
-- **Text in SVG is left out**, with the warning `left_out`: the child can open no fonts. The parent has to hand them over.
-- **SVG compressed with gzip** is not recognised.
 - **EXIF and XMP of PSD, XCF and raw, and XMP of GIF** cannot be read yet. A warning says so where there seem to be any.
 - **A panic in the child** is caught and told of by the code, and no test makes one.
-- **Fuzzing**, and failing each system call of the writing of files once (TS-25). So far files damaged by lot were tried by
-  hand: 20,100 on 2027-01-01, with no crash.
+- **Failing each system call of the writing of files once** (TS-25).
+- **Fontconfig's settings** are not read: which fonts stand for `serif` and the like is a list in `fonts.rs`.
 - **Threads for one large picture.** Several files are converted at once, one by one processor each.
 
 ## 10. Decided by the owner (2027-01-01)

@@ -13,12 +13,13 @@ use crate::decode::decode;
 use crate::encode::encode;
 use crate::fault::{Code, Fault};
 use crate::format::{Format, is_inks};
-use crate::notes::Profile;
+use crate::notes::{Notes, Profile};
 use crate::options::{CHOICES, Settings};
 use crate::picture::{
     Picture, Pixels, Pixmap, coloured, flattened, is_colourful, is_half_transparent,
     is_transparent, upright, without_inks,
 };
+use crate::talk::Asked;
 
 /// The first argument of a program that is to be the confined half.
 pub(crate) const ROLE: &str = "--confined-child";
@@ -39,7 +40,7 @@ pub(crate) struct Report {
 }
 
 /// The codes of warnings. Each is a loss, or a thing the decoder could not do.
-pub(crate) const WARNINGS: [(&str, &str); 12] = [
+pub(crate) const WARNINGS: [(&str, &str); 13] = [
     ("alpha_flattened", "transparency was put on a colour"),
     ("alpha_reduced", "what was partly transparent is now opaque or clear"),
     ("colours_reduced", "there were more than 256 colours, and the nearest ones were mixed"),
@@ -60,6 +61,7 @@ pub(crate) const WARNINGS: [(&str, &str); 12] = [
         "incomplete",
         "only what could be read of a damaged file, or within the limits, was converted",
     ),
+    ("font_substituted", "a font that the drawing names is not installed, and another was used"),
     ("left_out", "something in the file is not supported, and was left out"),
 ];
 
@@ -162,12 +164,15 @@ pub(crate) fn run(settings: Option<&OsString>, hint: Option<&OsString>) -> ExitC
     let is_named_tga = hint.is_some_and(|hint| hint == NAMED_TGA);
     let settings = settings.and_then(|text| text.to_str()).and_then(read_settings);
     let mut report = Report::default();
+    let fonts = Asked::parent();
     let result = match settings {
         None => Err(Fault::new(Code::ConverterCrashed, "the settings cannot be read")),
-        Some(settings) => confine(limits(&settings))
+        Some(settings) => fonts
+            .with_descriptor(|talk| confine(limits(&settings), talk))
             .map_err(|error| Fault::new(Code::NotConfined, error.to_string()))
             .and_then(|()| {
-                let work = AssertUnwindSafe(|| convert(&settings, is_named_tga, &mut report));
+                let work =
+                    AssertUnwindSafe(|| convert(&settings, is_named_tga, &fonts, &mut report));
                 catch_unwind(work).unwrap_or_else(|_panic| {
                     let message = "the converter has a fault, and stopped";
                     Err(Fault::new(Code::ConverterCrashed, message))
@@ -175,7 +180,9 @@ pub(crate) fn run(settings: Option<&OsString>, hint: Option<&OsString>) -> ExitC
             }),
     };
     report.fault = result.err();
-    let is_told = write!(io::stderr(), "{}", report.to_json()).is_ok();
+    let is_told = writeln!(io::stderr(), "{}", report.to_json()).is_ok();
+    // The system closes it: to do that here is not allowed.
+    std::mem::forget(fonts);
     if is_told && report.fault.is_none() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
@@ -190,8 +197,35 @@ fn read_settings(text: &str) -> Option<Settings> {
     Some(settings)
 }
 
-fn convert(settings: &Settings, is_named_tga: bool, report: &mut Report) -> Result<(), Fault> {
+/// Reads standard input, and writes what becomes of it.
+fn convert(
+    settings: &Settings,
+    is_named_tga: bool,
+    fonts: &Asked,
+    report: &mut Report,
+) -> Result<(), Fault> {
     let data = input(settings)?;
+    let (pixels, notes, to) = converted(data, settings, is_named_tga, fonts, report)?;
+    let encoded = encode(&pixels, to, &notes, settings)?;
+    if settings.dry_run != Some(true) {
+        let mut out = io::stdout().lock();
+        out.write_all(encoded.head.as_bytes())
+            .and_then(|()| out.write_all(&encoded.body))
+            .and_then(|()| out.flush())
+            .map_err(|error| Fault::new(Code::OutputUnwritable, error.to_string()))?;
+        report.bytes_out = encoded.length();
+    }
+    Ok(())
+}
+
+/// The picture of a file as it is to be written, what goes along with it, and the format to write.
+pub(crate) fn converted(
+    data: Vec<u8>,
+    settings: &Settings,
+    is_named_tga: bool,
+    fonts: &Asked,
+    report: &mut Report,
+) -> Result<(Pixels, Notes, Format), Fault> {
     report.bytes_in = u64::try_from(data.len()).unwrap_or(u64::MAX);
     let to = settings.to.ok_or_else(|| Fault::new(Code::Format, "no format to write"))?;
     // TGA has no mark of its own: a file is one by its name, if it is nothing else by what it holds.
@@ -204,12 +238,13 @@ fn convert(settings: &Settings, is_named_tga: bool, report: &mut Report) -> Resu
         )
     })?;
     report.from = Some(format);
-    let picture = decode(&data, format, settings.frame, settings.limits())?;
+    let picture = decode(&data, format, settings.frame, settings.limits(), fonts)?;
     drop(data);
     check(settings, &picture)?;
     let is_from_inks = picture.is_from_inks || is_inks(picture.pixels.channels());
     report.warn("frames_dropped", picture.count > 1 && settings.frame.is_none());
     report.warn("incomplete", picture.missing.is_damaged || picture.missing.is_limited);
+    report.warn("font_substituted", picture.is_font_other);
     report.warn("left_out", picture.missing.is_left_out);
     report.warn("depth_reduced", picture.is_deeper);
     report.warn("colours_approximate", is_from_inks);
@@ -251,16 +286,7 @@ fn convert(settings: &Settings, is_named_tga: bool, report: &mut Report) -> Resu
         return Err(Fault::new(Code::Loss, message.as_str()));
     }
     report.size = Some((pixels.size().width(), pixels.size().height()));
-    let encoded = encode(&pixels, to, &notes, settings)?;
-    if settings.dry_run != Some(true) {
-        let mut out = io::stdout().lock();
-        out.write_all(encoded.head.as_bytes())
-            .and_then(|()| out.write_all(&encoded.body))
-            .and_then(|()| out.flush())
-            .map_err(|error| Fault::new(Code::OutputUnwritable, error.to_string()))?;
-        report.bytes_out = encoded.length();
-    }
-    Ok(())
+    Ok((pixels, notes, to))
 }
 
 /// The pixels as they are to be written, upright and of a kind that the format has.

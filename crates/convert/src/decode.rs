@@ -6,8 +6,10 @@ use paranoid_pixels::{Channels, Raster, Size};
 
 use crate::fault::{Code, Fault};
 use crate::format::{Format, is_inks};
+use crate::gzip;
 use crate::notes::{Notes, has_any, orientation};
 use crate::picture::{Missing, Picture, Pixels, Pixmap, room, whole, with_alpha, without_inks};
+use crate::talk::Asked;
 use crate::tiff::{EXIF, Tiff};
 
 /// What one picture may cost.
@@ -94,6 +96,7 @@ pub(crate) fn decode(
     format: Format,
     frame: Option<u32>,
     limits: Limits,
+    fonts: &Asked,
 ) -> Result<Picture, Fault> {
     let picture = match format {
         Format::Png => png(data, frame, limits),
@@ -121,7 +124,7 @@ pub(crate) fn decode(
                 let message = "of this format only the first picture can be read";
                 return Err(Fault::new(Code::NoSuchFrame, message));
             }
-            still(data, format, limits)
+            still(data, format, limits, fonts)
         }
     }?;
     if picture.pixels.size().pixels() > limits.pixels {
@@ -135,7 +138,7 @@ fn no_such_frame(count: u32) -> Fault {
 }
 
 /// The formats that have one picture a file.
-fn still(data: &[u8], format: Format, limits: Limits) -> Result<Picture, Fault> {
+fn still(data: &[u8], format: Format, limits: Limits, fonts: &Asked) -> Result<Picture, Fault> {
     /// The image of a simple decoder.
     macro_rules! simple {
         ($codec:ident, $is_deeper:expr) => {{
@@ -149,7 +152,7 @@ fn still(data: &[u8], format: Format, limits: Limits) -> Result<Picture, Fault> 
         Format::Tiff => tiff(data, limits),
         Format::Psd => psd(data, limits),
         Format::Raw => raw(data, limits),
-        Format::Svg => svg(data, limits),
+        Format::Svg => svg(data, limits, fonts),
         Format::Tga => simple!(paranoid_tga, false),
         Format::Qoi => simple!(paranoid_qoi, false),
         // All three are of light, in numbers with a point.
@@ -184,7 +187,7 @@ fn still(data: &[u8], format: Format, limits: Limits) -> Result<Picture, Fault> 
         | Format::Avif
         | Format::Heic
         | Format::Jxl
-        | Format::Ico => decode(data, format, None, limits),
+        | Format::Ico => decode(data, format, None, limits, fonts),
     }
 }
 
@@ -311,7 +314,12 @@ fn raw(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
 }
 
 /// A drawing at the size it says itself, to the next whole pixel.
-fn svg(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
+fn svg(data: &[u8], limits: Limits, fonts: &Asked) -> Result<Picture, Fault> {
+    let unpacked = gzip::unpacked(data, limits.work);
+    let (data, of_packing) = match &unpacked {
+        Some((own, missing)) => (own.as_slice(), *missing),
+        None => (data, Missing::default()),
+    };
     let own = paranoid_svg::Limits {
         max_side: MAX_SIDE,
         max_pixels: limits.pixels,
@@ -326,8 +334,14 @@ fn svg(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
         whole_side(info.height).ok_or_else(too_large)?,
     );
     let size = size.filter(|size| size.pixels() <= limits.pixels).ok_or_else(too_large)?;
-    let image = paranoid_svg::render(data, size, &paranoid_svg::NoFonts, own, &mut work)?;
-    Ok(Picture { missing: missing!(image.missing), ..Picture::new(image.raster) })
+    let image = paranoid_svg::render(data, size, fonts, own, &mut work)?;
+    let own = missing!(image.missing);
+    let missing = Missing {
+        is_damaged: own.is_damaged || of_packing.is_damaged,
+        is_limited: own.is_limited || of_packing.is_limited,
+        is_left_out: own.is_left_out,
+    };
+    Ok(Picture { missing, is_font_other: fonts.is_other(), ..Picture::new(image.raster) })
 }
 
 /// The next whole number, where it can be a side.

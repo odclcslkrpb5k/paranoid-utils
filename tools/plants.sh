@@ -54,20 +54,20 @@ plant_no_filter() { sed -i 's/    steps.push(answer(KILL));/    steps.push(answe
 plant_no_memory_limit() { sed -i 's/RLIMIT_AS, limits.memory/RLIMIT_AS, limits.memory.saturating_mul(1024)/' "$confine"; }
 plant_no_time_limit() { sed -i 's/RLIMIT_CPU, limits.seconds/RLIMIT_CPU, limits.seconds.saturating_mul(1024)/' "$confine"; }
 plant_no_output_limit() { sed -i 's/RLIMIT_FSIZE, limits.output/RLIMIT_FSIZE, limits.output.saturating_mul(1024)/' "$confine"; }
-plant_reading_anything() { sed -i 's/unless(call::READ, 4), load(FIRST), unless(0, 1)/unless(call::READ, 4), load(FIRST), unless(0, 0)/' "$filter"; }
+plant_reading_anything() { sed -i 's/unless(talk, 1), answer(ALLOW), answer(KILL)\]/unless(talk, 0), answer(ALLOW), answer(KILL)]/' "$filter"; }
 
 child=crates/convert/src/child.rs
 parent=crates/convert/src/parent.rs
-program=crates/convert/src/main.rs
+program=crates/convert/src/lib.rs
 
-plant_child_not_confined() { sed -i 's/^    filter::turn_on()$/    if limits.seconds == 0 { filter::turn_on() } else { Ok(()) }/' "$confine"; }
+plant_child_not_confined() { sed -i 's/^    filter::turn_on(talk)$/    if limits.seconds == 0 { filter::turn_on(talk) } else { Ok(()) }/' "$confine"; }
 plant_parent_panics() { sed -i 's/^    let at_once = request.at_once;/    assert!(std::hint::black_box(request.jobs.is_empty()), "planted");\n&/; s/^        let fault = Fault::new(Code::ConverterCrashed, "para-convert has/        assert!(std::hint::black_box(false), "planted");\n&/' "$program"; }
 plant_option_ignored() { sed -i 's/Key::Strict => self.strict.map(Value::from)/Key::Strict => self.strict.map(|own| Value::from(!own))/' crates/convert/src/options.rs; }
 plant_report_trusted() { sed -i 's/find(|(own, _)| own == code)/find(|(own, _)| own != code)/' "$child"; }
 # Both guards: the look before the work, and the link that fails if the name is taken by its end.
 plant_overwrites() { sed -i 's/^        if !is_forced {$/        if !is_forced \&\& path.as_os_str().is_empty() {/; s/^    if is_forced {$/    if is_forced || !path.as_os_str().is_empty() {/' "$parent"; }
 plant_leaves_temporary() { sed -i 's/^            drop(fs::remove_file(path));$/            drop(path);/' "$parent"; }
-plant_waits_for_a_pipe() { sed -i 's/^const OPEN_FLAGS: i32 = 0o4000 | 0o400;/const OPEN_FLAGS: i32 = 0o400;/' "$parent"; }
+plant_waits_for_a_pipe() { sed -i 's/const OPEN_FLAGS: i32 = 0o4000 | 0o400;/const OPEN_FLAGS: i32 = 0o400;/' "$parent"; }
 plant_turned_the_wrong_way() { sed -i 's/^        6 => (true, false, true),/        6 => (true, true, false),/; s/^        8 => (true, true, false),/        8 => (true, false, true),/' crates/convert/src/picture.rs; }
 plant_damage_forgotten() { sed -i 's/^        is_whole \&= layer.is_whole;/        is_whole = layer.is_whole;/' crates/convert/src/decode.rs; }
 plant_damage_passed_over() { sed -i 's/^    if picture.missing.is_damaged {/    if picture.missing.is_damaged \&\& picture.count > 1 {/' "$child"; }
@@ -107,3 +107,8 @@ plant_depth_lost() { sed -i 's/matches!(self, Self::Png | Self::Pnm | Self::Pam)
 plant_phone_photo_turned_twice() { sed -i 's/if picture.orientation != 1 || picture.is_turned {/if picture.orientation != 1 || (picture.is_turned \&\& picture.count == 0) {/' "$child"; }
 plant_tiff_exif_lost() { sed -i 's/^            exif,$/            exif: exif.filter(Vec::is_empty),/' crates/convert/src/decode.rs; }
 plant_damaged_exif_not_told() { sed -i 's/tells_notes: exif.is_some() || !has_exif,/tells_notes: exif.is_some() || has_exif,/' crates/convert/src/decode.rs; }
+plant_talk_not_allowed() { sed -i 's/unless(0, 1), answer(ALLOW), unless(talk, 1)/unless(0, 1), answer(ALLOW), unless(0, 1)/' "$filter"; }
+plant_other_font_not_told() { sed -i 's/Ok(Picture { missing, is_font_other: fonts.is_other(),/Ok(Picture { missing, is_font_other: !fonts.is_other(),/' crates/convert/src/decode.rs; }
+plant_font_index_lost() { sed -i 's/^        at = at.saturating_add(\*length);/        at = at.saturating_add(*length).saturating_add(1);/' crates/convert/src/fonts.rs; }
+plant_packed_damage_not_told() { sed -i 's/end.is_some_and(|end| end.starts_with(&sum))/end.is_some_and(|end| end.starts_with(\&sum[..1]))/' crates/convert/src/gzip.rs; }
+plant_loose_fuzz_pin() { sed -i 's/^libfuzzer-sys = "=/libfuzzer-sys = "/' fuzz/Cargo.toml; }

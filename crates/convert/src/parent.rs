@@ -2,8 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, Permissions};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -15,15 +17,15 @@ use para_json::Value;
 
 use crate::child::{NAMED_TGA, ROLE, Report};
 use crate::fault::{Code, Fault};
+use crate::fonts::Installed;
 use crate::format::Format;
 use crate::options::Settings;
 use crate::request::{Job, Place, Request};
+use crate::talk::{Answering, Ask, LONGEST_LINE};
 
 /// `O_NONBLOCK` and `O_NOCTTY` on x86-64 (`asm-generic/fcntl.h`): to open a pipe that nobody writes to
 /// does not wait, and a terminal does not become ours.
-const OPEN_FLAGS: i32 = 0o4000 | 0o400;
-/// The longest report that is read, in bytes. A true one is a few hundred.
-const LONGEST_REPORT: u64 = 1 << 16;
+pub(crate) const OPEN_FLAGS: i32 = 0o4000 | 0o400;
 
 /// The most that names of files may take of one answer, in bytes. It is put together in memory.
 const LONGEST_NAMES: usize = 64 << 20;
@@ -318,6 +320,11 @@ fn open(input: &Place) -> Result<Stdio, Fault> {
 /// Runs the confined half on one file.
 fn child(job: &Planned, input: Stdio, output: Stdio) -> Report {
     let crashed = |why: String| failed(Fault::new(Code::ConverterCrashed, why));
+    // The child's standard error, which it is also answered on.
+    let (talk, theirs) = match UnixStream::pair() {
+        Ok(pair) => pair,
+        Err(error) => return crashed(format!("the converter did not start: {error}")),
+    };
     // This very program, even if another has taken its name since.
     let started = Command::new("/proc/self/exe")
         .arg(ROLE)
@@ -326,23 +333,33 @@ fn child(job: &Planned, input: Stdio, output: Stdio) -> Report {
         .env_clear()
         .stdin(input)
         .stdout(output)
-        .stderr(Stdio::piped())
+        .stderr(OwnedFd::from(theirs))
         .spawn();
     let mut process = match started {
         Ok(process) => process,
         Err(error) => return crashed(format!("the converter did not start: {error}")),
     };
-    let mut text = Vec::new();
-    let read = process.stderr.take().map(|from| from.take(LONGEST_REPORT).read_to_end(&mut text));
+    let report = listen(talk);
     let status = match process.wait() {
         Ok(status) => status,
         Err(error) => return crashed(format!("the converter was lost: {error}")),
     };
-    let report = Report::from_json(&text).filter(|_| matches!(read, Some(Ok(_))));
     match report {
         // A success needs both: the word, and an end as it should be.
         Some(report) if status.success() || report.fault.is_some() => report,
         _ => failed(ended(status)),
+    }
+}
+
+/// Answers what the child asks until it reports. `None` if it ends before, or says anything else.
+fn listen(talk: UnixStream) -> Option<Report> {
+    let mut talk = BufReader::new(talk);
+    let mut answering = Answering::new();
+    loop {
+        let mut line = Vec::new();
+        talk.by_ref().take(LONGEST_LINE).read_until(b'\n', &mut line).ok()?;
+        let Some(ask) = Ask::from_json(&line) else { return Report::from_json(&line) };
+        answering.answer(&ask, Installed::here(), talk.get_mut()).ok()?;
     }
 }
 

@@ -463,7 +463,7 @@ fn every_format_is_known_by_what_it_holds() {
         ("png-entries.ico", "ico", (64, 48), " frames_dropped"),
         ("rgba.dds", "dds", (5, 3), ""),
         ("sparse.exr", "exr", (20, 18), " depth_reduced"),
-        ("text.svg", "svg", (64, 48), " left_out"),
+        ("text.svg", "svg", (64, 48), " font_substituted left_out"),
         ("transparent.svg", "svg", (64, 48), ""),
     ] {
         let input = samples.join(name);
@@ -471,7 +471,7 @@ fn every_format_is_known_by_what_it_holds() {
         let plain = if from == "tga" { "a.tga" } else { "a" };
         fs::copy(&input, folder.0.join(plain)).unwrap();
         let request = format!(r#"{{"input":"{plain}","output":"b.png","force":true}}"#);
-        let (answer, _) = ask(&folder, &request);
+        let (answer, _) = ask_with_fonts(&folder, &request, "fixtures/fonts");
         assert_eq!(codes(&answer), [format!("ok{warnings}")], "{name}");
         let text = answer.to_string();
         let (width, height) = size;
@@ -779,6 +779,69 @@ fn exif_that_is_damaged_is_told_of() {
     tiff.extend([0; 4]);
     fs::write(folder.0.join("b"), tiff).unwrap();
     assert_eq!(codes(&ask(&folder, r#"{"input":"b","output":"b.jpg"}"#).0), ["ok notes_unknown"]);
+}
+
+/// Runs a request where only the fonts of the tests are installed, or none.
+fn ask_with_fonts(folder: &Folder, request: &str, fonts: &str) -> (Object, i32) {
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(fonts);
+    let data = folder.0.join("data");
+    drop(fs::remove_file(data.join("fonts")));
+    fs::create_dir_all(&data).unwrap();
+    std::os::unix::fs::symlink(fonts, data.join("fonts")).unwrap();
+    let mut process = Command::new(env!("CARGO_BIN_EXE_para-convert"))
+        .current_dir(&folder.0)
+        .env("XDG_DATA_DIRS", &data)
+        .env("XDG_DATA_HOME", "/nonexistent")
+        .env("HOME", "/nonexistent")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    process.stdin.take().unwrap().write_all(request.as_bytes()).unwrap();
+    answer(&process.wait_with_output().unwrap())
+}
+
+/// A drawing of 6 by 4 pixels with the letter A, 2 high, whose lower left corner is at (1, 3).
+fn letter(family: &str, text: &str) -> Vec<u8> {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="6" height="4"><rect width="6" height="4" fill="#fff"/>
+        <text x="1" y="3" font-size="2" font-family="{family}">{text}</text></svg>"##
+    )
+    .into_bytes()
+}
+
+#[test]
+fn text_is_drawn_with_the_fonts_that_are_installed() {
+    let folder = Folder::new()
+        .with("own.svg", &letter("Para Test", "A"))
+        .with("other.svg", &letter("Nothing Of This Name", "A"))
+        .with("lacking.svg", &letter("Para Test", "\u{4e00}"));
+    let jobs = r#"{"defaults":{"force":true},"jobs":[{"input":"own.svg","output":"a.ppm"},
+        {"input":"other.svg","output":"b.ppm"},{"input":"lacking.svg","output":"c.ppm"}]}"#;
+    let (answer, _) = ask_with_fonts(&folder, jobs, "fixtures/fonts");
+    assert_eq!(codes(&answer), ["ok", "ok font_substituted", "ok left_out"]);
+    // The font's A is a whole square: two white rows of six pixels would be above it, were it not one.
+    let (white, black) = ([255; 3], [0; 3]);
+    let line = [white, black, black, white, white, white].concat();
+    let wanted = [&b"P6\n6 4\n255\n"[..], &[255; 18], &line, &line, &[255; 18]].concat();
+    assert_eq!(folder.read("a.ppm"), wanted);
+    assert_eq!(folder.read("b.ppm"), wanted);
+    let (answer, _) = ask_with_fonts(&folder, jobs, "nonexistent");
+    assert_eq!(codes(&answer), ["ok left_out"; 3]);
+}
+
+#[test]
+fn a_drawing_packed_with_gzip_is_one() {
+    // As gzip packs it: another program than ours.
+    let folder = Folder::new().with("a.svg", &letter("x", ""));
+    assert!(run_gzip(&folder.0.join("a.svg")));
+    let request = r#"{"input":"a.svg.gz","output":"a.png","strict":true}"#;
+    assert_eq!(codes(&ask(&folder, request).0), ["ok"]);
+}
+
+fn run_gzip(path: &Path) -> bool {
+    Command::new("gzip").arg(path).status().unwrap().success()
 }
 
 /// How many filters of system calls a process has, as the system says. A container may give it some.

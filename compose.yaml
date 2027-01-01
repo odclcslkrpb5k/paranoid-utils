@@ -3,6 +3,7 @@
 #   docker compose run --build --rm check          the gate, on the tree as it is now
 #   docker compose run --build --rm prove-checks   plants each bug in tools/plants.txt (TS-5)
 #   docker compose run --build --rm supply-chain   advisories and yanked versions (TC-10)
+#   docker compose run --build --rm fuzz [seconds] fuzzes what reads what strangers send (TS-16)
 #   docker compose run --build --rm shell          any other command, with the network
 #
 # Where the workstation's user is not 1000:
@@ -10,7 +11,9 @@
 name: paranoid-utils
 
 x-tools: &tools
-  build: .
+  build:
+    context: .
+    target: tools
   image: paranoid-utils-tools:local
   init: true
   user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
@@ -36,6 +39,26 @@ services:
   prove-checks:
     <<: *offline
     command: ["prove-checks"]
+
+  # Downloads what fuzz/Cargo.lock names.
+  fetch-fuzz: &fuzz
+    <<: *tools
+    build:
+      context: .
+      target: fuzz
+    image: paranoid-utils-fuzz:local
+    command: ["cargo", "fetch", "--locked", "--manifest-path", "fuzz/Cargo.toml"]
+
+  fuzz:
+    <<: *fuzz
+    depends_on:
+      fetch-fuzz:
+        condition: service_completed_successfully
+    network_mode: none
+    environment:
+      CARGO_NET_OFFLINE: "true"
+    entrypoint: ["tools/fuzz"]
+    command: ["60"]
 
   supply-chain:
     <<: *tools

@@ -36,10 +36,34 @@ jobs:
           docker compose run --rm check tools/release "${GITHUB_SHA:0:12}"
           docker compose run --rm check tools/install-test ".cache/release/${GITHUB_SHA:0:12}"
 
+  # Half a minute for each target with a push, and a quarter of an hour every day.
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fuzz
+        env:
+          SECONDS_EACH: ${{ github.event_name == 'schedule' && '900' || '30' }}
+        run: |
+          export HOST_UID=$(id -u) HOST_GID=$(id -g)
+          docker compose run --build --rm fuzz "$SECONDS_EACH"
+      # Nobody can repeat a fault without its input.
+      - name: What was found
+        if: failure()
+        run: |
+          for input in .cache/fuzz/crashes/*; do
+            [[ -f $input ]] || continue
+            printf '\n%s\n' "$input"
+            base64 "$input"
+          done
+
   # What install.sh downloads. The only job that may write, and only one step of it has the token. It builds
   # anew, so that nothing is handed over from a job that ran planted bugs.
   release:
-    needs: check
+    needs: [check, fuzz]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30

@@ -61,6 +61,7 @@ Only Docker is needed.
 ```sh
 docker compose run --build --rm check          # every check
 docker compose run --build --rm prove-checks   # plants a bug for each check, and sees it caught
+docker compose run --build --rm fuzz 60        # fuzzes what reads what strangers send, for so many seconds
 docker compose run --build --rm supply-chain   # known vulnerabilities, from the network
 ```
 

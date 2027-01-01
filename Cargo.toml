@@ -18,10 +18,12 @@ paranoid-avif = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev 
 paranoid-bmp = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c073c99c6dd489da2e98a67f825e9a1a9769ca8f" }
 paranoid-dds = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c073c99c6dd489da2e98a67f825e9a1a9769ca8f" }
 paranoid-exr = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c073c99c6dd489da2e98a67f825e9a1a9769ca8f" }
+paranoid-font = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c073c99c6dd489da2e98a67f825e9a1a9769ca8f" }
 paranoid-gif = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c073c99c6dd489da2e98a67f825e9a1a9769ca8f" }
 paranoid-hdr = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c073c99c6dd489da2e98a67f825e9a1a9769ca8f" }
 paranoid-heic = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c073c99c6dd489da2e98a67f825e9a1a9769ca8f" }
 paranoid-ico = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c073c99c6dd489da2e98a67f825e9a1a9769ca8f" }
+paranoid-inflate = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c073c99c6dd489da2e98a67f825e9a1a9769ca8f" }
 paranoid-jpeg = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c073c99c6dd489da2e98a67f825e9a1a9769ca8f" }
 paranoid-jxl = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c073c99c6dd489da2e98a67f825e9a1a9769ca8f" }
 paranoid-pixels = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c073c99c6dd489da2e98a67f825e9a1a9769ca8f" }

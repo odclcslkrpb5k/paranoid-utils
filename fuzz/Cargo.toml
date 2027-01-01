@@ -1,0 +1,53 @@
+# Fuzz targets (TS-16): tools/fuzz. A workspace of their own, as they are built by a nightly compiler and ship in nothing.
+[workspace]
+
+[package]
+name = "paranoid-utils-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+para-convert = { path = "../crates/convert" }
+para-json = { path = "../crates/json" }
+
+[[bin]]
+name = "convert"
+path = "fuzz_targets/convert.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json"
+path = "fuzz_targets/json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request"
+path = "fuzz_targets/request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "talk"
+path = "fuzz_targets/talk.rs"
+test = false
+doc = false
+bench = false
+
+# As in ../Cargo.toml: a number that wraps is a fault, here too.
+[profile.release]
+overflow-checks = true
+debug = 1
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -3,6 +3,7 @@
 
 use std::ffi::c_uint;
 use std::io;
+use std::os::fd::{AsRawFd, BorrowedFd};
 
 use crate::{Error, done, syscall};
 
@@ -10,9 +11,9 @@ use crate::{Error, done, syscall};
 /// program for one is not built here.
 #[cfg(target_arch = "x86_64")]
 mod call {
-    /// Allowed on standard input alone.
+    /// Allowed on standard input, and on what the process talks on.
     pub(super) const READ: u32 = 0;
-    /// Allowed on standard output and standard error alone.
+    /// Allowed on standard output, on standard error, and on what the process talks on.
     pub(super) const WRITE: u32 = 1;
     /// `mmap`, allowed for new memory that is not to be run as a program. Of a file it would be a way to
     /// read and write whatever file whoever started this left open.
@@ -102,7 +103,7 @@ const fn unless(value: u32, steps: u8) -> Step {
 
 /// The whole filter. After an argument was looked at the call's number is gone, so what follows each
 /// number that is looked into ends with an answer.
-fn steps() -> Vec<Step> {
+fn steps(talk: u32) -> Vec<Step> {
     // A program may also call the system as one for another processor would, with other numbers.
     let is_ours = Step { code: EQUAL, holds: 1, fails: 0, value: call::PROCESSOR };
     let mut steps = vec![load(PROCESSOR), is_ours, answer(KILL), load(NUMBER)];
@@ -114,17 +115,23 @@ fn steps() -> Vec<Step> {
     let is_of_no_file = Step { code: ANY_BIT, holds: 0, fails: 1, value: OF_NO_FILE };
     steps.extend([unless(call::MAP, 6), load(THIRD), is_run, load(FOURTH), is_of_no_file]);
     steps.extend([answer(ALLOW), answer(KILL)]);
-    steps.extend([unless(call::READ, 4), load(FIRST), unless(0, 1), answer(ALLOW), answer(KILL)]);
-    steps.extend([unless(call::WRITE, 5), load(FIRST)]);
-    steps.extend([unless(1, 1), answer(ALLOW), unless(2, 1), answer(ALLOW)]);
+    steps.extend([unless(call::READ, 6), load(FIRST)]);
+    steps.extend([unless(0, 1), answer(ALLOW), unless(talk, 1), answer(ALLOW), answer(KILL)]);
+    steps.extend([unless(call::WRITE, 7), load(FIRST)]);
+    for own in [1, 2, talk] {
+        steps.extend([unless(own, 1), answer(ALLOW)]);
+    }
     steps.push(answer(KILL));
     steps
 }
 
 /// Turns the filter on, for good.
-pub(crate) fn turn_on() -> Result<(), Error> {
-    let steps = steps();
+pub(crate) fn turn_on(talk: Option<BorrowedFd<'_>>) -> Result<(), Error> {
     let step = "the filter of system calls";
+    // Without one, standard error's number a second time.
+    let talk = talk.map_or(Ok(2), |talk| u32::try_from(talk.as_raw_fd()));
+    let talk = talk.map_err(|error| Error { step, cause: io::Error::other(error) })?;
+    let steps = steps(talk);
     let length = u16::try_from(steps.len())
         .map_err(|error| Error { step, cause: io::Error::other(error) })?;
     let program = Program { length, steps: steps.as_ptr() };
@@ -143,9 +150,12 @@ mod tests {
     };
     use super::{call, steps};
 
+    /// The descriptor that the process talks on.
+    const TALK: u32 = 4;
+
     /// What the filter answers to a call, worked out as the system does.
     fn answer(processor: u32, number: u32, first: u32, third: u32, fourth: u32) -> u32 {
-        let (steps, mut at, mut taken) = (steps(), 0, 0);
+        let (steps, mut at, mut taken) = (steps(TALK), 0, 0);
         loop {
             let step = steps.get(at).expect("a filter that ends without an answer");
             let passed = match step.code {
@@ -175,14 +185,14 @@ mod tests {
     #[test]
     fn only_what_is_listed_is_allowed() {
         for number in 0..1024 {
-            for first in 0..5 {
+            for first in 0..6 {
                 // Read, write, run, and all three.
                 for third in [1, 2, 4, 7] {
                     // Shared and private memory of a file, and private memory of none.
                     for fourth in [1, 2, 0x22] {
                         let is_allowed = match number {
-                            call::READ => first == 0,
-                            call::WRITE => first == 1 || first == 2,
+                            call::READ => first == 0 || first == TALK,
+                            call::WRITE => first == 1 || first == 2 || first == TALK,
                             call::MAP => third <= 2 && fourth == 0x22,
                             free => call::FREE.contains(&free),
                         };
