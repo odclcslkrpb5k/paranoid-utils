@@ -864,6 +864,17 @@ fn a_file_that_cannot_be_written_to_its_end_is_not_there() {
     assert!(folder.read("a.pgm.png").len() > 8 * 1024);
 }
 
+/// A disk that cannot be read. This file is one by the look of it, and reading its beginning fails: nothing is there in
+/// memory.
+#[test]
+fn a_file_that_cannot_be_read_is_not_taken_for_its_beginning() {
+    let folder = Folder::new();
+    let request = r#"{"input":"/proc/self/mem","to":"png","output":"a.png"}"#;
+    let (answer, status) = ask(&folder, request);
+    assert_eq!((codes(&answer), status), (vec!["input_unreadable".to_owned()], 1), "{answer}");
+    assert_eq!(folder.names(), [""; 0]);
+}
+
 #[test]
 fn a_full_disk_behind_a_pipe_is_told_of() {
     let folder = Folder::new().with("a.ppm", b"P3 1 1 255 1 2 3");

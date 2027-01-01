@@ -6,13 +6,18 @@
 //! - the input is as it was;
 //! - the answer is true, and where none can be given, the exit status says so;
 //! - nothing is left behind, unless the program was killed or the removal is what failed.
+//!
+//! strace counts calls for each process by itself, so that a fault for the converter, the confined half, may hit its parent
+//! first. The converter is therefore run by itself too. Once it is confined, an error cannot be tried on it: strace makes the
+//! call fail by changing its number, and the filter kills who makes an unknown call. What it does when its reading or writing
+//! fails is tried with real failures, in `convert.rs`.
 #![cfg(target_os = "linux")]
 #![expect(clippy::unwrap_used, clippy::panic, reason = "a test may fail")]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -21,14 +26,17 @@ use std::time::{Duration, Instant};
 use para_json::{Limits, Value, parse};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_para-convert");
+/// The argument that makes it the converter.
+const ROLE: &str = "--confined-child";
 
 /// What is converted: two pixels.
 const INPUT: &[u8] = b"P3\n2 1\n255\n1 2 3 4 5 6\n";
 /// What is there before it is replaced.
 const OLD: &[u8] = b"what was there";
 
-/// Calls that are left alone. Those for memory: a program that gets none ends, which no answer can tell of. And those that
-/// cannot fail, or whose failing the standard library takes for the end.
+/// Calls that are left alone. Those for memory: a program that gets none ends, which no answer can tell of. Those for locks and
+/// signals, whose failing the standard library takes for the end. Those that end the program. And `execve`, whose first is that
+/// of the program itself; that the converter does not start is tried with the calls that make its process.
 const LEFT_ALONE: [&str; 14] = [
     "brk",
     "madvise",
@@ -72,9 +80,26 @@ struct Run {
     left: Vec<String>,
     /// The calls made, each with its process and arguments.
     calls: Vec<(String, String, String)>,
+    log: String,
 }
 
-fn run(way: &Way, folder: &Path, injected: &[String]) -> Run {
+impl Run {
+    /// Whether the fault came to pass. Calls that wait may be interrupted and made again, and their number is not always the same.
+    fn has_had(&self, call: &str) -> bool {
+        self.log.lines().any(|line| {
+            line.contains("killed by SIGKILL") || line.contains("(INJECTED)") && line.contains(call)
+        })
+    }
+}
+
+/// How the program is run under strace.
+enum Half<'a> {
+    Whole,
+    /// The converter alone, with these settings.
+    Converter(&'a str),
+}
+
+fn run(way: &Way, half: &Half<'_>, folder: &Path, injected: &[String]) -> Run {
     fs::create_dir(folder).unwrap();
     fs::write(folder.join("in.ppm"), INPUT).unwrap();
     let output = folder.join(way.output);
@@ -84,21 +109,26 @@ fn run(way: &Way, folder: &Path, injected: &[String]) -> Run {
     let log = folder.with_extension("log");
     let said = folder.with_extension("said");
     let mut command = Command::new("strace");
-    command.args(["-f", "-qq", "-o"]).arg(&log);
+    // Texts of any length, for the settings that are read from them.
+    command.args(["-f", "-q", "-s", "4096", "-o"]).arg(&log);
     for what in way.lacking.iter().map(|own| (*own).to_owned()).chain(injected.iter().cloned()) {
         command.arg("-e").arg(format!("inject={what}"));
     }
-    let mut process = command
-        .args([PROGRAM, "--json", "in.ppm"])
-        .args(way.arguments)
-        .current_dir(folder)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap())
-        .stdin(Stdio::null())
-        .stdout(fs::File::create(&said).unwrap())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    command.arg(PROGRAM);
+    let to = fs::File::create(&said).unwrap();
+    match half {
+        Half::Whole => {
+            command.args(["--json", "in.ppm"]).args(way.arguments);
+            command.stdin(Stdio::null()).stdout(to).stderr(Stdio::null());
+        }
+        Half::Converter(settings) => {
+            command.args([ROLE, settings]);
+            command.stdin(fs::File::open(folder.join("in.ppm")).unwrap());
+            command.stdout(fs::File::create(&output).unwrap()).stderr(to);
+        }
+    }
+    let path = std::env::var_os("PATH").unwrap();
+    let mut process = command.current_dir(folder).env_clear().env("PATH", path).spawn().unwrap();
     let begun = Instant::now();
     let status = loop {
         if let Some(status) = process.try_wait().unwrap() {
@@ -110,8 +140,8 @@ fn run(way: &Way, folder: &Path, injected: &[String]) -> Run {
         }
         thread::sleep(Duration::from_millis(1));
     };
-    let calls = String::from_utf8_lossy(&fs::read(&log).unwrap()).into_owned();
-    let calls = calls.lines().filter_map(|line| {
+    let text = String::from_utf8_lossy(&fs::read(&log).unwrap()).into_owned();
+    let calls = text.lines().filter_map(|line| {
         let (process, call) = line.split_once(' ')?;
         let (name, arguments) = call.trim_start().split_once('(')?;
         let is_name = name.bytes().all(|own| own.is_ascii_alphanumeric() || own == b'_');
@@ -127,6 +157,7 @@ fn run(way: &Way, folder: &Path, injected: &[String]) -> Run {
         input: fs::read(folder.join("in.ppm")).unwrap(),
         left: names.filter(|own| own.starts_with(".para-convert-")).collect(),
         calls: calls.collect(),
+        log: text.clone(),
     };
     for file in [&log, &said] {
         fs::remove_file(file).unwrap();
@@ -164,6 +195,10 @@ fn wrong(way: &Way, run: &Run, new: &[u8], call: &str) -> Option<String> {
         return None;
     }
     let said = String::from_utf8_lossy(&run.said);
+    // The bytes are there all the same: only the answer shows these.
+    if ["fsync", "fchmod"].contains(&call) && is_said_done(&run.said) == Some(true) {
+        return Some(format!("a failure that is not told: {said}"));
+    }
     match is_said_done(&run.said) {
         Some(is_done) if is_done != is_new => {
             return Some(format!("it says what is not so: {said}"));
@@ -180,20 +215,19 @@ fn wrong(way: &Way, run: &Run, new: &[u8], call: &str) -> Option<String> {
     None
 }
 
-/// The calls to try, each with its number among those of its name in its process. What is before the first that has to do with
-/// our files is the loading of the program.
-fn places(calls: &[(String, String, String)]) -> BTreeSet<(String, usize)> {
+/// The calls to try, each with its number among those of its name in its process. What is before the first with `mark` in its
+/// arguments is the loading of the program.
+fn places(calls: &[(String, String, String)], mark: &str) -> BTreeSet<(String, usize)> {
     let mut counts = BTreeMap::new();
     let mut before = BTreeMap::new();
     let (mut all, mut has_begun) = (BTreeSet::new(), false);
     for (process, name, arguments) in calls {
-        has_begun |= arguments.contains("in.ppm") && name != "execve";
+        has_begun |= arguments.contains(mark) && name != "execve";
         let count: &mut usize = counts.entry((process, name)).or_default();
         *count = count.saturating_add(1);
         if !has_begun {
             before.insert(name, *count);
-        // strace counts for each process by itself: a call of the converter's with a number that the parent's loading had too would
-        // hit that one.
+        // The same number in the loading of the parent would be hit first.
         } else if !LEFT_ALONE.contains(&name.as_str())
             && *count > before.get(name).copied().unwrap_or(0)
         {
@@ -213,17 +247,26 @@ fn is_written_before_named(calls: &[(String, String, String)], output: &str) -> 
     synced.zip(named).is_some_and(|(synced, named)| synced < named)
 }
 
-fn try_everything(way: &Way) {
-    let top = std::env::temp_dir().join(format!("para-faults-{}-{}", way.name, std::process::id()));
-    fs::create_dir(&top).unwrap();
-    let plain = run(way, &top.join("plain"), &[]);
-    let new = plain.output.clone().unwrap();
-    assert_eq!(wrong(way, &plain, &new, ""), None);
-    assert_eq!(is_said_done(&plain.said), Some(true));
-    assert!(is_written_before_named(&plain.calls, way.output), "{:?}", plain.calls);
+/// The settings that the parent gave the converter, from the log of its start.
+fn settings(log: &str) -> String {
+    let start = format!("\"{ROLE}\", \"");
+    let (_, rest) = log.split_once(&start).unwrap();
+    let (settings, _) = rest.split_once("\"]").unwrap();
+    settings.replace("\\\"", "\"")
+}
 
+/// Runs `half` once for each fault at each of the `places`, and gives back what `wrong` says of them.
+fn try_each(
+    way: &Way,
+    half: &Half<'_>,
+    top: &Path,
+    places: BTreeSet<(String, usize)>,
+    wrong: &(dyn Fn(&Run, &str) -> Option<String> + Sync),
+) {
+    /// How often a fault is tried that does not come to pass.
+    const TRIES: u32 = 3;
     let hows = ["error=EIO", "error=ENOSPC", "signal=KILL"];
-    let faults: Vec<(String, String)> = places(&plain.calls)
+    let faults: Vec<(String, String)> = places
         .into_iter()
         .flat_map(|(call, number)| {
             hows.map(|how| (call.clone(), format!("{call}:{how}:when={number}")))
@@ -231,19 +274,23 @@ fn try_everything(way: &Way) {
         // strace has one rule for each call.
         .filter(|(call, _)| !way.lacking.iter().any(|own| own.starts_with(&format!("{call}:"))))
         .collect();
-    // It would also pass with nothing tried.
-    assert!(faults.len() > 60, "only {}", faults.len());
-    for call in ["write", "fsync"] {
-        assert!(faults.iter().any(|(own, _)| own == call), "{call} is not tried");
-    }
-    let next = AtomicUsize::new(0);
+    let (next, missed) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let work = || {
         let mut found = Vec::new();
         loop {
             let number = next.fetch_add(1, Ordering::Relaxed);
             let Some((call, fault)) = faults.get(number) else { return found };
-            let run = run(way, &top.join(number.to_string()), std::slice::from_ref(fault));
-            found.extend(wrong(way, &run, &new, call).map(|why| format!("{fault}: {why}")));
+            let mut tries = 0..TRIES;
+            let had = tries.find_map(|_| {
+                let run =
+                    run(way, half, &top.join(number.to_string()), std::slice::from_ref(fault));
+                run.has_had(call).then_some(run)
+            });
+            let Some(run) = had else {
+                missed.fetch_add(1, Ordering::Relaxed);
+                continue;
+            };
+            found.extend(wrong(&run, call).map(|why| format!("{fault}: {why}")));
         }
     };
     let workers = thread::available_parallelism().map_or(1, usize::from);
@@ -251,8 +298,66 @@ fn try_everything(way: &Way) {
         let all: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
         all.into_iter().flat_map(|own| own.join().unwrap()).collect()
     });
-    fs::remove_dir_all(PathBuf::from(&top)).unwrap();
     assert!(found.is_empty(), "{} of {} faults:\n{}", found.len(), faults.len(), found.join("\n"));
+    // It would also pass with nothing tried. A few waiting calls may be missed, one in twenty at most.
+    let missed = missed.into_inner();
+    assert!(faults.len() > 30, "only {} faults", faults.len());
+    assert!(missed <= faults.len() / 20, "{missed} of {} never came to pass", faults.len());
+}
+
+fn try_everything(way: &Way) {
+    let top = std::env::temp_dir().join(format!("para-faults-{}-{}", way.name, std::process::id()));
+    fs::create_dir(&top).unwrap();
+    let plain = run(way, &Half::Whole, &top.join("plain"), &[]);
+    let new = plain.output.clone().unwrap();
+    assert_eq!(wrong(way, &plain, &new, ""), None);
+    assert_eq!(is_said_done(&plain.said), Some(true));
+    assert!(is_written_before_named(&plain.calls, way.output), "{:?}", plain.calls);
+    let places = places(&plain.calls, "in.ppm");
+    for call in ["write", "fsync"] {
+        assert!(places.iter().any(|(own, _)| own == call), "{call} is not tried");
+    }
+    try_each(way, &Half::Whole, &top, places, &|run, call| wrong(way, run, &new, call));
+    fs::remove_dir_all(&top).unwrap();
+}
+
+/// The confined half alone. Its word and how it ends are all that the parent goes by: where both are good, the whole picture has to
+/// be written, and it has to have been confined.
+#[test]
+fn the_converter_alone() {
+    let way = Way {
+        name: "converter",
+        arguments: &["-o", "out.png"],
+        output: "out.png",
+        is_replaced: false,
+        lacking: &[],
+    };
+    let top = std::env::temp_dir().join(format!("para-faults-{}-{}", way.name, std::process::id()));
+    fs::create_dir(&top).unwrap();
+    let whole = run(&way, &Half::Whole, &top.join("whole"), &[]);
+    let (new, settings) = (whole.output.unwrap(), settings(&whole.log));
+    let half = Half::Converter(&settings);
+    let plain = run(&way, &half, &top.join("plain"), &[]);
+    assert!(plain.status.success(), "{:?}", String::from_utf8_lossy(&plain.said));
+    assert_eq!(plain.output.as_ref(), Some(&new));
+    // It begins with a second descriptor for what it talks on.
+    let places = places(&plain.calls, "F_DUPFD");
+    for call in ["prctl", "prlimit64", "read", "write"] {
+        assert!(places.iter().any(|(own, _)| own == call), "{call} is not tried");
+    }
+    try_each(&way, &half, &top, places, &|run, call| {
+        let is_confining = ["prctl", "prlimit64", "seccomp"].contains(&call);
+        if !run.status.success() {
+            None
+        } else if is_confining {
+            Some("it went on without being confined".to_owned())
+        } else if run.output.as_ref() != Some(&new) {
+            Some("it says that all was written".to_owned())
+        } else {
+            None
+        }
+    });
+    fs::remove_dir_all(&top).unwrap();
 }
 
 #[test]

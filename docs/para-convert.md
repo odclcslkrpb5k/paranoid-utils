@@ -156,8 +156,9 @@ Files:
   `create_new` and then replaced: only there, a kill in that moment leaves an empty file.
 - Converting a file onto itself works with `--force`, by the same route.
 - Only regular files are read by name; a FIFO or device is refused, since opening one can hang.
-- Every system call from the first that touches a file is made to fail once in tests, those of the child too, and the program is
-  killed at each (TS-25, `tests/faults.rs`). Calls for memory are left out.
+- Every system call from the first that touches a file is made to fail once in tests, and the program is killed at each (TS-25,
+  `tests/faults.rs`); then the same with the child alone. Left out are calls for memory, locks and signals, and `execve`. Within the filter an
+  injected error is a kill, so that there reading and writing fail for real: an unreadable file, and one that may not grow.
 
 ## 5. What is lost is said
 
