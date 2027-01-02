@@ -94,14 +94,23 @@ pub(crate) struct Table {
     pub(crate) middle: Option<([Curve; 3], Matrix, [f64; 3])>,
     pub(crate) last: [Curve; 3],
     pub(crate) meaning: Meaning,
-    /// Its black, as X, Y and Z: the darkest that the printer or scanner has, which becomes the screen's.
-    pub(crate) black: [f64; 3],
+}
+
+/// Where a straight line takes the place of the cube in [`from_lab`], near black.
+const KNEE: f64 = 6.0 / 29.0;
+
+/// What [`from_lab`] is the way back from.
+pub(crate) fn to_lab([x, y, z]: [f64; 3]) -> [f64; 3] {
+    let root = |own: f64| {
+        if own > KNEE * KNEE * KNEE { own.cbrt() } else { own / (3.0 * KNEE * KNEE) + 4.0 / 29.0 }
+    };
+    let [x_white, y_white, z_white] = D50;
+    let (x, y, z) = (root(x / x_white), root(y / y_white), root(z / z_white));
+    [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
 }
 
 /// X, Y and Z of a colour, from the lightness, and how far it is from green to red and from blue to yellow (ICC.1:2022, annex A).
 pub(crate) fn from_lab([l, a, b]: [f64; 3]) -> [f64; 3] {
-    /// Where a straight line takes the place of the cube, near black.
-    const KNEE: f64 = 6.0 / 29.0;
     let y = (l + 16.0) / 116.0;
     let light = |t: f64| {
         if t > KNEE { t * t * t } else { 3.0 * KNEE * KNEE * (t - 4.0 / 29.0) }
@@ -123,23 +132,15 @@ impl Table {
         let lab = |most: f64| {
             from_lab([x * 100.0 * most, y * 255.0 * most - 128.0, z * 255.0 * most - 128.0])
         };
-        let colour = match self.meaning {
+        match self.meaning {
             // 1 is 0x8000 of 16 bits.
             Meaning::Xyz => [x, y, z].map(|own| own * (65_535.0 / 32_768.0)),
             Meaning::Lab => lab(1.0),
             Meaning::OldLab => lab(65_535.0 / 65_280.0),
-        };
-        lowered(colour, self.black)
+        }
     }
 }
 
 fn through([a, b, c]: &[Curve; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
     [a.at(x), b.at(y), c.at(z)]
-}
-
-/// A colour with this black made none, and white left as it is.
-fn lowered(colour: [f64; 3], black: [f64; 3]) -> [f64; 3] {
-    let [[x, y, z], [a, b, c], [u, v, w]] = [colour, black, D50];
-    let lower = |own: f64, black: f64, white: f64| (own - black) * white / (white - black);
-    [lower(x, a, u), lower(y, b, v), lower(z, c, w)]
 }

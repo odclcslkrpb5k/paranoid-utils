@@ -1,7 +1,7 @@
 //! Colours as sRGB has them.
 
 use crate::curve::{floor, short, within};
-use crate::matrix::{Matrix, after, of_primaries, times, undone};
+use crate::matrix::{Matrix, after, diagonal, of_primaries, times, undone};
 use crate::profile::{Error, Kind, Model, Profile};
 use crate::table::MOST;
 
@@ -42,7 +42,8 @@ enum Way {
     /// The sample for each grey.
     Greys(Vec<u16>),
     /// How much red, green and blue light each sample gives, for each of the three numbers of a pixel.
-    Shares([Vec<[f32; 3]>; 3]),
+    /// And how much there is in any case.
+    Shares([Vec<[f32; 3]>; 3], [f32; 3]),
     /// The numbers of each pixel behind the first curves, and the rest.
     Table([Vec<f32>; MOST]),
 }
@@ -56,6 +57,7 @@ pub struct Converter<'a> {
     way: Way,
     storing: Storing,
     from_xyz: Matrix,
+    added: [f64; 3],
     /// The pixel before, and what became of it: most are as the one before.
     last: Option<([u16; MOST], [u16; 3])>,
     is_clipped: bool,
@@ -68,6 +70,7 @@ impl<'a> Converter<'a> {
     /// [`Error::OutOfMemory`].
     pub fn new(profile: &'a Profile, most: u16) -> Result<Self, Error> {
         let from_xyz = of_primaries(PRIMARIES).and_then(undone).ok_or(Error::Unsupported)?;
+        let of_srgb = from_xyz;
         let part = |sample: u16| f64::from(sample) / f64::from(most);
         let storing = if most > u16::from(u8::MAX) {
             Storing::Worked
@@ -81,6 +84,10 @@ impl<'a> Converter<'a> {
             };
             Storing::Steps(list(0..=STEPS, start)?)
         };
+        // What is done to all of its colours, in one matrix, and what is added to light then.
+        let (by, added) = profile.lowering();
+        let from_xyz = after(from_xyz, diagonal(by));
+        let added = times(of_srgb, added);
         let way = match &profile.model {
             Model::Light(curves, matrix) => {
                 let [[a, b, c], [d, e, f], [g, h, i]] = after(from_xyz, *matrix);
@@ -91,15 +98,15 @@ impl<'a> Converter<'a> {
                         colour.map(|own| short(own * light))
                     })
                 };
-                Way::Shares([
-                    shares(one, [a, d, g])?,
-                    shares(two, [b, e, h])?,
-                    shares(three, [c, f, i])?,
-                ])
+                let shares =
+                    [shares(one, [a, d, g])?, shares(two, [b, e, h])?, shares(three, [c, f, i])?];
+                Way::Shares(shares, added.map(short))
             }
             model if profile.kind == Kind::Grey => Way::Greys(list(0..=most, |sample| {
                 // Its Y is how light it is.
                 let [_, light, _] = model.at([part(sample), 0.0, 0.0, 0.0]);
+                let ([_, by, _], [_, more, _]) = profile.lowering();
+                let light = light * by + more;
                 rounded(stored(light), most)
             })?),
             Model::Table(table) => {
@@ -113,7 +120,7 @@ impl<'a> Converter<'a> {
             }
             Model::Grey { .. } => return Err(Error::Unsupported),
         };
-        Ok(Self { profile, most, way, storing, from_xyz, last: None, is_clipped: false })
+        Ok(Self { profile, most, way, storing, from_xyz, added, last: None, is_clipped: false })
     }
 
     /// What the numbers of a pixel are.
@@ -141,6 +148,16 @@ impl<'a> Converter<'a> {
         colour
     }
 
+    /// The same of a pixel that nobody sees, whose colour does not count for [`Converter::is_clipped`].
+    pub fn convert_unseen(&mut self, pixel: [u16; MOST]) -> [u16; 3] {
+        let is_clipped = self.is_clipped;
+        let colour = self.convert(pixel);
+        self.is_clipped = is_clipped;
+        // The next may be the same and be seen.
+        self.last = None;
+        colour
+    }
+
     fn converted(&mut self, pixel: [u16; MOST]) -> [u16; 3] {
         let places = pixel.map(usize::from);
         let light = match &self.way {
@@ -148,8 +165,8 @@ impl<'a> Converter<'a> {
                 let [grey, ..] = places;
                 return [greys.get(grey).copied().unwrap_or(self.most); 3];
             }
-            Way::Shares(shares) => {
-                let mut light = [0.0_f32; 3];
+            Way::Shares(shares, added) => {
+                let mut light = *added;
                 for (all, place) in shares.iter().zip(places) {
                     for (sum, own) in
                         light.iter_mut().zip(all.get(place).copied().unwrap_or_default())
@@ -165,11 +182,15 @@ impl<'a> Converter<'a> {
                 for ((own, curve), sample) in place.iter_mut().zip(curves).zip(places) {
                     *own = curve.get(sample).copied().unwrap_or(1.0).into();
                 }
-                times(self.from_xyz, table.at(place))
+                let ([a, b, c], [x, y, z]) = (times(self.from_xyz, table.at(place)), self.added);
+                [a + x, b + y, c + z]
             }
         };
         let (below, beyond) = TOLERANCE;
-        self.is_clipped |= light.iter().any(|own| *own < -below || *own > 1.0 + beyond);
+        // Darker than black is black, and no colour.
+        let is_black = light.iter().all(|own| *own <= below);
+        self.is_clipped |=
+            !is_black && light.iter().any(|own| *own < -below || *own > 1.0 + beyond);
         light.map(|own| self.sample(own))
     }
 

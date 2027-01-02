@@ -41,6 +41,11 @@ pub(crate) fn undone([[a, b, c], [d, e, f], [g, h, i]]: Matrix) -> Option<Matrix
     own.iter().flatten().all(|part| part.is_finite()).then_some(own)
 }
 
+/// What multiplies each of three numbers.
+pub(crate) fn diagonal([a, b, c]: [f64; 3]) -> Matrix {
+    [[a, 0.0, 0.0], [0.0, b, 0.0], [0.0, 0.0, c]]
+}
+
 /// Rows that each multiply one of three numbers.
 fn scaled([a, b, c]: [f64; 3], [x, y, z]: Matrix) -> Matrix {
     [x.map(|own| own * a), y.map(|own| own * b), z.map(|own| own * c)]

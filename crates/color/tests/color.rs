@@ -13,16 +13,24 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 /// Every profile, a picture's most important kinds of them all.
-const PROFILES: [(&str, Kind); 9] = [
+const PROFILES: [(&str, Kind); 17] = [
     ("AdobeCompat-v4.icc", Kind::Rgb),
     ("CGATS001Compat-v2-micro.icc", Kind::Inks),
     ("DisplayP3-v4.icc", Kind::Rgb),
+    ("both.icc", Kind::Rgb),
+    ("curves.icc", Kind::Rgb),
+    ("grey-lab.icc", Kind::Grey),
+    ("power.icc", Kind::Rgb),
     ("sGrey-v4.icc", Kind::Grey),
     ("sRGB-v2-micro.icc", Kind::Rgb),
+    ("table-dark.icc", Kind::Inks),
+    ("table-measured.icc", Kind::Rgb),
     ("table-newer-inks.icc", Kind::Inks),
     ("table-newer-rgb.icc", Kind::Rgb),
     ("table-older-inks.icc", Kind::Inks),
     ("table-older-rgb.icc", Kind::Rgb),
+    ("table-pale.icc", Kind::Rgb),
+    ("table-xyz.icc", Kind::Rgb),
 ];
 
 fn read(name: &str) -> Profile {
@@ -76,7 +84,9 @@ fn colours_are_those_of_little_cms() {
 
 #[test]
 fn white_is_white_and_black_is_black() {
-    for (name, kind) in PROFILES.into_iter().filter(|(name, _)| !name.starts_with("table-newer")) {
+    // Not those whose white or black is another colour, as real ones have not.
+    let real = ["AdobeCompat-v4.icc", "CGATS001Compat-v2-micro.icc", "power.icc", "sGrey-v4.icc"];
+    for (name, kind) in PROFILES.into_iter().filter(|(name, _)| real.contains(name)) {
         for most in [255, 65_535] {
             let profile = read(name);
             let mut converter = Converter::new(&profile, most).unwrap();
@@ -101,7 +111,8 @@ fn only_srgb_is_srgb() {
         Converter::is_srgb(&Profile::of_primaries(primaries, transfer).unwrap()).unwrap()
     };
     assert!(is_srgb(PRIMARIES, Transfer::Srgb));
-    assert!(!is_srgb(PRIMARIES, Transfer::Power(1.8)));
+    // Of all simple powers the nearest to sRGB's curve, and dark greys are still some levels off.
+    assert!(!is_srgb(PRIMARIES, Transfer::Power(2.2)));
     let [red, green, _, white] = PRIMARIES;
     assert!(!is_srgb([red, green, [0.1, 0.1], white], Transfer::Srgb));
 }
@@ -132,8 +143,21 @@ fn what_srgb_does_not_reach_is_told() {
         converter.convert(pixel);
     }
     assert!(!converter.is_clipped());
+    converter.convert_unseen([0, 255, 0, 0]);
+    assert!(!converter.is_clipped());
     converter.convert([0, 255, 0, 0]);
     assert!(converter.is_clipped());
+    // Darker than black is black, and no colour.
+    let dark = read("table-dark.icc");
+    let mut converter = Converter::new(&dark, 255).unwrap();
+    assert_eq!(converter.convert([255; 4]), [0; 3]);
+    assert!(!converter.is_clipped());
+    // A dark green with a little less than no red, and a pale one with a little more red than there is.
+    for pixel in [[0, 60, 0, 0], [255, 240, 240, 0]] {
+        let mut converter = Converter::new(&profile, 255).unwrap();
+        converter.convert(pixel);
+        assert!(converter.is_clipped(), "{pixel:?}");
+    }
 }
 
 #[test]

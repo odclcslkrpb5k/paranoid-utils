@@ -3,7 +3,7 @@
 
 use crate::curve::{Curve, SRGB, STRAIGHT, power};
 use crate::matrix::{D50, Matrix, of_primaries};
-use crate::table::{Grid, MOST, Meaning, Table, from_lab};
+use crate::table::{Grid, MOST, Meaning, Table, from_lab, to_lab};
 
 /// Why a profile cannot be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +54,8 @@ pub(crate) enum Model {
 pub struct Profile {
     pub(crate) kind: Kind,
     pub(crate) model: Model,
+    /// Its black, as X, Y and Z: the darkest that a printer, a scanner or a screen has, which becomes sRGB's.
+    pub(crate) black: [f64; 3],
 }
 
 /// How light is stored, where a picture says so by other means than a profile.
@@ -66,6 +68,9 @@ pub enum Transfer {
 
 /// The black of every newer table that is about how things are to look (ICC.1:2022, 6.3.3).
 const BEST_BLACK: [f64; 3] = [0.003_36, 0.003_473_1, 0.002_87];
+
+/// The tags of a profile with a matrix and curves (8.3.3).
+const SCREEN: [[u8; 4]; 6] = [*b"rXYZ", *b"gXYZ", *b"bXYZ", *b"rTRC", *b"gTRC", *b"bTRC"];
 
 /// Where in the file the list of tags begins (7.2, 7.3.1).
 const LIST: usize = 128;
@@ -86,7 +91,7 @@ impl Profile {
             Transfer::Power(own) => power(own),
         };
         let model = Model::Light([curve(), curve(), curve()], of_primaries(primaries)?);
-        Some(Self { kind: Kind::Rgb, model })
+        Some(Self { kind: Kind::Rgb, model, black: [0.0; 3] })
     }
 
     /// Reads an ICC profile for what is seen of a picture: how its colours are to look, and not how they measure, where it
@@ -120,12 +125,16 @@ impl Profile {
         for (name, is_by_look) in [(b"A2B0", true), (b"A2B1", false)] {
             if let Some(tag) = data.tag(*name)? {
                 let table = table(tag, kind, is_lab)?;
-                let mut own = Self { kind, model: Model::Table(Box::new(table)) };
-                let black = if is_by_look && is_newer { BEST_BLACK } else { own.darkest() };
-                if let Model::Table(table) = &mut own.model {
-                    table.black = black;
-                }
-                return Ok(own);
+                // One that has curves and a matrix too is of a screen or a camera, whose black is its own: Little CMS has it so.
+                let has_curves = match kind {
+                    Kind::Grey => data.has(&[*b"kTRC"])?,
+                    Kind::Rgb => data.has(&SCREEN)?,
+                    Kind::Inks => false,
+                };
+                let is_best = is_by_look && is_newer && !has_curves;
+                let model = Model::Table(Box::new(table));
+                let black = if is_best { BEST_BLACK } else { model.darkest(kind) };
+                return Ok(Self { kind, model, black });
             }
         }
         let needed = |name: &[u8; 4]| data.tag(*name)?.ok_or(Error::Damaged);
@@ -140,18 +149,18 @@ impl Profile {
             }
             Kind::Rgb | Kind::Inks => return Err(Error::Damaged),
         };
-        Ok(Self { kind, model })
+        let black = model.darkest(kind);
+        Ok(Self { kind, model, black })
     }
 
-    /// The black of a table: all the ink there is, or no light. Its tint goes with it, so that it becomes a black without one.
-    fn darkest(&self) -> [f64; 3] {
-        /// The lightest that it can be: with a lightness of 50, half of white's, as Little CMS has it. What is lighter is no
-        /// black, but an odd profile.
-        const LIGHTEST: f64 = 0.184_186_5;
-        let place = if self.kind == Kind::Inks { [1.0; MOST] } else { [0.0; MOST] };
-        let black = self.model.at(place).map(|own| own.max(0.0));
-        let [_, light, _] = black;
-        if light > LIGHTEST { D50.map(|own| own * LIGHTEST) } else { black }
+    /// A colour in X, Y and Z with this one's black made none, and white left as it is: for each of the three by how much it is
+    /// multiplied, and what is added.
+    pub(crate) fn lowering(&self) -> ([f64; 3], [f64; 3]) {
+        let [[a, b, c], [x, y, z]] = [D50, self.black];
+        let by = |white: f64, black: f64| white / (white - black);
+        let by = [by(a, x), by(b, y), by(c, z)];
+        let [u, v, w] = by;
+        (by, [-x * u, -y * v, -z * w])
     }
 
     /// What the numbers of a pixel are that this is for.
@@ -162,6 +171,20 @@ impl Profile {
 }
 
 impl Model {
+    /// The black: all the ink there is, or no light. Its tint goes with it, so that it becomes a black without one.
+    fn darkest(&self, kind: Kind) -> [f64; 3] {
+        /// The lightest that it can be, of 100, as Little CMS has it. What is lighter is no black, but an odd profile.
+        const LIGHTEST: f64 = 50.0;
+        let place = if kind == Kind::Inks { [1.0; MOST] } else { [0.0; MOST] };
+        let [light, red, yellow] = to_lab(self.at(place));
+        let black = from_lab([light.clamp(0.0, LIGHTEST), red, yellow]);
+        // Far from white in each of the three, as what is between them is divided by.
+        let [x, y, z] = D50;
+        let within = |own: f64, white: f64| own.min(white / 2.0);
+        let [a, b, c] = black;
+        [within(a, x), within(b, y), within(c, z)]
+    }
+
     /// X, Y and Z under D50.
     pub(crate) fn at(&self, place: [f64; MOST]) -> [f64; 3] {
         let [x, y, z, _] = place;
@@ -231,6 +254,16 @@ impl<'a> Bytes<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether it has all of these tags.
+    fn has(self, names: &[[u8; 4]]) -> Result<bool, Error> {
+        for name in names {
+            if self.tag(*name)?.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Three numbers as `XYZType` has them (10.31).
@@ -368,7 +401,7 @@ fn table(tag: Bytes<'_>, kind: Kind, is_lab: bool) -> Result<Table, Error> {
         return Err(Error::Damaged);
     };
     let grid = Some(Grid::new(sides, colours).ok_or(Error::Damaged)?);
-    Ok(Table { first, grid, middle: None, last, meaning, black: [0.0; 3] })
+    Ok(Table { first, grid, middle: None, last, meaning })
 }
 
 /// The type `lutAToBType` (10.12), of which most parts may be missing.
@@ -398,7 +431,7 @@ fn newer(tag: Bytes<'_>, count: usize, meaning: Meaning) -> Result<Table, Error>
         if count != 3 {
             return Err(Error::Damaged);
         }
-        return Ok(Table { first: vec![], grid: None, middle, last, meaning, black: [0.0; 3] });
+        return Ok(Table { first: vec![], grid: None, middle, last, meaning });
     };
     let mut sides = [0; MOST];
     for (side, own) in sides.iter_mut().zip(tag.part(at, count)?) {
@@ -417,5 +450,5 @@ fn newer(tag: Bytes<'_>, count: usize, meaning: Meaning) -> Result<Table, Error>
         None => vec![],
     };
     let grid = Some(Grid::new(sides, colours).ok_or(Error::Damaged)?);
-    Ok(Table { first, grid, middle, last, meaning, black: [0.0; 3] })
+    Ok(Table { first, grid, middle, last, meaning })
 }

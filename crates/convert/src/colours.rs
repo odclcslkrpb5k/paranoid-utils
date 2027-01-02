@@ -14,17 +14,29 @@ use crate::picture::{Inks, Pixmap, Sample, coloured, each, no_memory, with_alpha
 #[derive(Debug)]
 struct Unread;
 
-/// What is said of a picture's colours, by the strongest word there is (PNG, third edition, 4.3): cICP, then a profile, then sRGB,
-/// and then a gamma and colours. `None` if they are sRGB's, or if nothing is said, which is taken for the same.
-fn said_by(notes: &Notes) -> Result<Option<Profile>, Unread> {
-    if !notes.is_other_than_srgb() && (notes.cicp.is_some() || notes.icc.is_none()) {
+/// What is said of a picture's colours, by the strongest word that can be read (PNG, third edition, 4.3): cICP, then a profile, then
+/// sRGB, then a gamma and colours, and then EXIF. `None` if they are sRGB's, or if nothing is said, which is taken for the same.
+/// What a stronger word goes against is taken away, so that it does not go along.
+fn said_by(notes: &mut Notes) -> Result<Option<Profile>, Unread> {
+    /// Adobe RGB (1998), as a PNG says it: to the power of 563/256, and white, red, green and blue.
+    const ADOBE: (u32, [u32; 8]) =
+        (45_470, [31_270, 32_900, 64_000, 33_000, 21_000, 71_000, 15_000, 6_000]);
+    let by_cicp = notes.cicp.and_then(by_numbers);
+    if by_cicp.is_some() {
+        (notes.icc, notes.srgb, notes.gamma, notes.chromaticities) = (None, None, None, None);
+    } else if notes.cicp.is_some() && notes.icc.is_none() {
+        return Err(Unread);
+    }
+    if notes.is_adobe_by_exif() {
+        (notes.gamma, notes.chromaticities) = (Some(ADOBE.0), Some(ADOBE.1));
+    }
+    if let Some(icc) = &notes.icc {
+        return Profile::read(icc).map(Some).map_err(|_why| Unread);
+    }
+    if !notes.is_other_than_srgb() {
         return Ok(None);
     }
-    let profile = if let Some(cicp) = notes.cicp {
-        by_numbers(cicp)
-    } else if let Some(icc) = &notes.icc {
-        Profile::read(icc).ok()
-    } else {
+    let by_gamma = || {
         // What is stored is light to the power of this, in 100,000ths.
         let transfer = match notes.gamma {
             Some(own) => Transfer::Power(100_000.0 / f64::from(own)),
@@ -32,7 +44,7 @@ fn said_by(notes: &Notes) -> Result<Option<Profile>, Unread> {
         };
         Profile::of_primaries(notes.chromaticities.map_or(PRIMARIES, by_chunk), transfer)
     };
-    profile.map(Some).ok_or(Unread)
+    by_cicp.or_else(by_gamma).map(Some).ok_or(Unread)
 }
 
 /// A PNG's colours, in 100,000ths: of white, red, green and blue, where a profile has white last.
@@ -92,7 +104,10 @@ fn converted<P: Pixmap>(raster: &P, profile: &Profile) -> Result<(P, bool), Faul
         for (own, sample) in own.iter_mut().zip(pixel.iter().take(count)) {
             *own = u16::try_from((*sample).into()).unwrap_or(u16::MAX);
         }
-        let colour = converter.convert(own).map(|own| P::Sample::of(own.into()));
+        // What is wholly transparent has a colour that nobody sees.
+        let is_seen = !has_alpha || pixel.last().is_some_and(|alpha| (*alpha).into() > 0);
+        let colour = if is_seen { converter.convert(own) } else { converter.convert_unseen(own) };
+        let colour = colour.map(|own| P::Sample::of(own.into()));
         samples.extend(colour.iter().take(if is_grey { 1 } else { 3 }));
         samples.extend(pixel.get(count..).unwrap_or_default());
     })?;

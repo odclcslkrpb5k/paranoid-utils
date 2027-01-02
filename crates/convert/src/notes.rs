@@ -53,22 +53,39 @@ impl Notes {
         const SRGB: [u8; 4] = [1, 13, 0, 1];
         /// Its gamma as PNG advises to write it, and how far off it may be: both 1/2.2 and 0.4546 are met.
         const GAMMA: (u32, u32) = (45_455, 200);
-        /// Its white, red, green and blue.
-        const PRIMARIES: [u32; 8] = [31_270, 32_900, 64_000, 33_000, 30_000, 60_000, 15_000, 6_000];
+        /// Its white, red, green and blue, and how far off each number may be: old programs of Adobe's write them rounded down.
+        const PRIMARIES: ([u32; 8], u32) =
+            ([31_270, 32_900, 64_000, 33_000, 30_000, 60_000, 15_000, 6_000], 100);
         if let Some(cicp) = self.cicp {
             return cicp != SRGB;
         }
         self.icc.is_none()
             && self.srgb.is_none()
             && (self.gamma.is_some_and(|own| own.abs_diff(GAMMA.0) > GAMMA.1)
-                || self.chromaticities.is_some_and(|own| own != PRIMARIES))
+                || self.chromaticities.is_some_and(|own| {
+                    own.iter().zip(PRIMARIES.0).any(|(own, its)| own.abs_diff(its) > PRIMARIES.1)
+                }))
     }
 
     /// Whether a file of format `to` can say of its colours what this does.
     pub(crate) fn is_told_in(&self, to: Format) -> bool {
-        let is_profile = self.cicp.is_none()
-            && self.icc.as_ref().is_some_and(|own| own.len() <= LONGEST_PROFILE);
+        let is_profile = self.icc.as_ref().is_some_and(|own| own.len() <= LONGEST_PROFILE);
         to == Format::Png || (to == Format::Jpeg && is_profile)
+    }
+
+    /// Whether the colours are Adobe RGB by EXIF alone, which is how many cameras say it.
+    pub(crate) fn is_adobe_by_exif(&self) -> bool {
+        let is_told = self.icc.is_some()
+            || self.cicp.is_some()
+            || self.srgb.is_some()
+            || self.gamma.is_some()
+            || self.chromaticities.is_some();
+        let sign = || {
+            let exif = self.exif.as_ref()?;
+            let at = sign_place(Tiff::new(exif)?)?;
+            exif.get(at..at.checked_add(3)?)
+        };
+        !is_told && sign() == Some(b"R03")
     }
 
     /// Says that the colours are sRGB's, as they are now.
@@ -141,19 +158,26 @@ impl Notes {
     }
 }
 
+/// Where EXIF has the sign of the rules that a camera's file follows, of which one means Adobe's colours.
+fn sign_place(exif: Tiff<'_>) -> Option<usize> {
+    /// The tag of the directory where that sign is, and its own tag there.
+    const SIGN: (u16, u16) = (0xA005, 1);
+    let inner = exif.inside(exif.first()?, EXIF)?;
+    exif.find(exif.inside(inner, SIGN.0)?, SIGN.1).map(|(_, at)| at)
+}
+
 /// EXIF has a word of its own for colours: sRGB or none of those it knows, and a sign for Adobe's that cameras put beside it.
 fn set_srgb_in_exif(exif: &mut [u8]) {
     /// The tag of the colours, and the number that is sRGB.
     const COLOURS: (u16, u16) = (0xA001, 1);
-    /// The tag of the place where that sign is, its own tag, and what it is for sRGB.
-    const SIGN: (u16, u16, [u8; 4]) = (0xA005, 1, *b"R98\0");
+    /// What the sign is for sRGB.
+    const SIGN: [u8; 4] = *b"R98\0";
     let Some(tiff) = Tiff::new(exif) else { return };
     let Some(inner) = tiff.first().and_then(|first| tiff.inside(first, EXIF)) else { return };
     let (tag, number) = COLOURS;
     let number = if tiff.is_little { number.to_le_bytes() } else { number.to_be_bytes() };
     let colours = tiff.find(inner, tag).filter(|(kind, _)| *kind == SHORT).map(|(_, at)| at);
-    let (place, tag, sign) = SIGN;
-    let of_sign = tiff.inside(inner, place).and_then(|own| tiff.find(own, tag)).map(|(_, at)| at);
+    let of_sign = sign_place(tiff);
     let mut put = |at: Option<usize>, own: &[u8]| {
         let end = at.and_then(|at| at.checked_add(own.len()));
         if let Some(to) = at.zip(end).and_then(|(at, end)| exif.get_mut(at..end)) {
@@ -161,7 +185,7 @@ fn set_srgb_in_exif(exif: &mut [u8]) {
         }
     };
     put(colours, &number);
-    put(of_sign, &sign);
+    put(of_sign, &SIGN);
 }
 
 /// Where XMP says how to turn the picture, as an attribute or an element, 1 is put for the digit.

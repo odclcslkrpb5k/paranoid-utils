@@ -194,13 +194,15 @@ copied tag set to 1, so no viewer turns the picture twice. **EXIF is kept by def
 PNG's own words for colours into a JPEG), and everywhere with `--srgb`, the colours are made sRGB's:
 
 - ICC profiles of versions 2 and 4, for grey, RGB and CMYK: those with curves and a matrix, and those with tables. Of a table that one is used
-  that says how things are to look, and its darkest black becomes the screen's, as in most programs.
+  that says how things are to look, and the darkest black of any profile becomes sRGB's, as in most programs.
 - PNG's `cICP`, and its gamma and primaries. The curve of television is shown as sRGB's, as paranoid-codecs has it. Primaries without a gamma
   are believed, which browsers do not. Light brighter than white (PQ, HLG) is not read.
+- Where a file has several words for its colours, the strongest that can be read counts, by PNG's order: `cICP`, a profile, `sRGB`, gamma and
+  primaries. The others do not go along. Last comes EXIF: cameras mark Adobe RGB there alone, by the sign `R03`.
 - **Inks** become colours always, as no format written here has them: by their profile, or else by a rule of thumb, with a warning.
 - A picture that is sRGB by its profile, but for rounding, keeps every sample. Then EXIF's own word for colours is set to sRGB too.
 - Little CMS is the judge: some 50 profiles of displays, cameras and printing were compared by hand (2027-01-02), 40,000 pixels each,
-  and none was off by more than one level of 255. Its answers for nine are in the tests.
+  and none was off by more than one level of 255. Its answers for seventeen are in the tests.
 - Mainsheet's colour code was not taken: it has no tables, so no print profiles, and 8 bits only.
 
 Not done: inks in PSD and JPEG XL, whose decoders make colours of them by themselves; a `--background` that stays in the colours of a profile
