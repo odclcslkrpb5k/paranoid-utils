@@ -150,6 +150,6 @@ plant_put_back_forgotten() { sed -i 's/^        self.undo = match layer.after {$
 plant_lost_film_not_told() { sed -i 's/Ok(if is_lost { Lost::Film }/Ok(if is_lost \&\& data.is_empty() { Lost::Film }/' crates/convert/src/decode.rs; }
 plant_cut_webp_not_told() { sed -i 's/film.missing.is_damaged = is_cut_webp(data);/film.missing.is_damaged = is_cut_webp(data) \&\& data.is_empty();/' crates/convert/src/decode.rs; }
 plant_times_rounded() { sed -i 's/            return if self.clock > 0 \&\& apart/            return if self.clock > 100_000_000 \&\& apart/' crates/convert/src/track.rs; }
-plant_same_not_joined() { sed -i 's/            \&\& is_same_in_a_gif(next, &raster)$/            \&\& *next == raster/' crates/convert/src/animate.rs; }
-plant_fine_clock_rounded() { sed -i 's/^    own.max(1)$/    own.min(1).max(1)/' crates/convert/src/animate.rs; }
-plant_rounding_forgotten() { sed -i 's/^                self.late = told.checked_signed_diff(wanted).unwrap_or(0);$/                self.late = told.checked_signed_diff(wanted).unwrap_or(0).min(0).max(0);/' crates/convert/src/animate.rs; }
+plant_same_not_joined() { sed -i 's/in_a_gif(own, has_alpha) == in_a_gif(other, has_alpha))/in_a_gif(own, false) == in_a_gif(other, has_alpha))/' crates/convert/src/picture.rs; }
+plant_fine_clock_rounded() { sed -i 's/let most = common(time.above, time.below);/let most = common(time.above, 1);/' crates/convert/src/animate.rs; }
+plant_rounding_forgotten() { sed -i 's/self.late = told.checked_signed_diff(wanted)/self.late = told.checked_signed_diff(told)/' crates/convert/src/animate.rs; }
