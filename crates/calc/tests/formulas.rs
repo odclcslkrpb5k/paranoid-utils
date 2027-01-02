@@ -3,6 +3,7 @@
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use para_calc::{Fault, MOST_BYTES, answer};
 use para_number::Work;
@@ -50,6 +51,8 @@ fn numbers_are_read_as_people_write_them() {
     refused(&[
         ("1,5", "thousands", "1,5"),
         ("1234,567", "thousands", "1234,567"),
+        ("0,500 * 2", "thousands", "0,500"),
+        ("012,345", "thousands", "012,345"),
         ("1.2.3", "second point", "."),
         ("1 + .", "without digits", "."),
         ("0b12", "base 2", "0b12"),
@@ -96,7 +99,12 @@ fn percentages_are_of_what_comes_before() {
         ("10% + 5%", "0.15"),
         ("-10%", "-0.1"),
     ]);
-    refused(&[("7 % 3", "7 mod 3", "7 %"), ("7%(3)", "mod", "7%(3)")]);
+    refused(&[
+        ("7 % 3", "7 mod 3", "7 %"),
+        ("7 % -3", "7 mod 3", "7 %"),
+        ("7%(3)", "mod", "7%(3)"),
+    ]);
+    all(&[("7% - 3", "-2.93"), ("7%-3", "-2.93")]);
 }
 
 #[test]
@@ -152,6 +160,9 @@ fn angles_are_degrees_and_say_so() {
         ("(acos(0))", "90°"),
         ("atan(1)", "45°"),
         ("atan(1) + 1", "46"),
+        ("30° + (pi/6 rad)", "60"),
+        ("sin(30°) rad", "≈ 28.647889756541160438°"),
+        ("45 deg", "45°"),
         ("sin(1)", "≈ 0.017452406437283512819"),
         ("sin(1 rad)", "≈ 0.84147098480789650665"),
     ]);
@@ -159,17 +170,25 @@ fn angles_are_degrees_and_say_so() {
         ("sin(30)", "sin(30°)"),
         ("sin(30 deg)", "sin(30 deg)"),
         ("sin(pi/6 rad)", "sin(pi/6 rad)"),
-        ("2 cos(10+20) =", "2 cos((10+20)°)"),
+        ("2 cos(10+20) =", "2 cos(10+20 deg)"),
         ("sin(asin(0.5))", "sin(asin(0.5)°)"),
         ("sin(cos(0))", "sin(cos(0°)°)"),
         ("tan((45))", "tan((45)°)"),
+        ("sin(200 + 10%)", "sin(200 + 10% deg)"),
     ] {
         let answer = answer(typed, None, &mut Work::default()).unwrap();
         assert_eq!(answer.formula, understood);
+        // And it is understood the same again.
+        let again = self::answer(understood, None, &mut Work::default()).unwrap();
+        assert_eq!((again.formula, again.text), (understood.to_owned(), answer.text));
     }
     refused(&[
         ("1 + tan(90)", "right angle", "tan(90)"),
         ("asin(2)", "-1 to 1", "asin(2)"),
+        ("sin(30° + pi/6 rad)", "part of this is in degrees", "30° + pi/6 rad"),
+        ("asin(0.5) + pi/6 rad", "part of this is in degrees", "asin(0.5) + pi/6 rad"),
+        ("(pi rad) rad", "part of this is in degrees", "(pi rad) rad"),
+        ("2 max(1, 5°) rad", "part of this is in degrees", "2 max(1, 5°) rad"),
         ("asin(pi)^0", "-1 to 1", "asin(pi)"),
     ]);
 }
@@ -222,12 +241,17 @@ fn what_is_exact_is_exact_and_the_rest_is_marked() {
         ("1/2^20", "9.5367431640625e-7"),
         ("sqrt(2)*sqrt(3) - sqrt(6)", "≈ 0"),
         ("0/pi", "0"),
+        // All but a few bits of the first try are lost.
+        ("(1e30 + sqrt(2)) - 1e30", "≈ 1.4142135623730950488"),
+        // Near the end of what is tried.
+        ("(ln(7) + 10^1180) - 10^1180", "≈ 1.9459101490553133051"),
         // Rounded to 20 digits without first taking it for 1.
         ("cos(62e-10)", "≈ 0.99999999999999999999"),
         ("9999999999999999999.9999 + 1e-30*sqrt(2)", "≈ 10000000000000000000"),
     ]);
     refused(&[
         ("1/(sqrt(2)*sqrt(3) - sqrt(6))", "zero", "(sqrt(2)*sqrt(3) - sqrt(6))"),
+        ("(ln(7) + 10^1214) - 10^1214", "", "(ln(7) + 10^1214) - 10^1214"),
         ("1/(1/3 - 1/3)", "zero", "(1/3 - 1/3)"),
     ]);
 }
@@ -256,6 +280,10 @@ fn large_numbers_are_worked_out_or_refused() {
 fn deep_and_long_formulas_end_in_an_answer() {
     let nested = |depth: usize| [&"(".repeat(depth), "1", &")".repeat(depth)].concat();
     assert_eq!(shown(&nested(100)).unwrap(), "1");
+    // What the history shows of an angle is no deeper.
+    let angle = [&"(".repeat(99), "sin(1+1)", &")".repeat(99)].concat();
+    let first = answer(&angle, None, &mut Work::default()).unwrap();
+    assert_eq!(shown(&first.formula).unwrap(), format!("≈ {}", first.text));
     assert!(shown(&nested(101)).unwrap_err().message.contains("too deep"));
     for deep in [["-".repeat(4000), "1".into()].concat(), ["2^".repeat(2000), "1".into()].concat()]
     {
@@ -265,6 +293,30 @@ fn deep_and_long_formulas_end_in_an_answer() {
     assert_eq!(shown(&long).unwrap(), "2048");
     assert_eq!(shown(&"1".repeat(MOST_BYTES + 1)).unwrap_err().message, "this is too long");
 }
+
+#[test]
+fn nothing_takes_long() {
+    // Each once took up to half a minute: what costs little a step was charged less.
+    let many =
+        |part: &str| [part, &["+", part].concat().repeat(4000 / (part.len() + 1) - 1)].concat();
+    let formulas = [
+        ["1000000!", &"/1000000!".repeat(450)].concat(),
+        "1000000!-1000000!+1000000!-1000000!".to_owned(),
+        many("log2(2^65535)"),
+        many("log(10^19700)"),
+        many("10^19000 mod 7^23000"),
+        ["pi", &"+1.1%".repeat(800)].concat(),
+        many("exp(sin(7)+ln(3))"),
+    ];
+    for formula in formulas {
+        let start = Instant::now();
+        drop(shown(&formula));
+        assert!(start.elapsed() < LONGEST, "{formula:.40} took {:?}", start.elapsed());
+    }
+}
+
+/// Of one answer, in a test, which is built to be slower, on a machine that does much else.
+const LONGEST: Duration = Duration::from_secs(20);
 
 #[test]
 fn the_last_answer_has_nothing_rounded_off() {

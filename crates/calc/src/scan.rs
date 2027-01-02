@@ -58,6 +58,14 @@ impl Function {
         matches!(self, Self::Sine | Self::Cosine | Self::Tangent)
     }
 
+    /// Whether what it gives is in the unit of what it is given.
+    pub(crate) const fn keeps_unit(self) -> bool {
+        matches!(
+            self,
+            Self::Size | Self::Round | Self::Floor | Self::Ceiling | Self::Least | Self::Most
+        )
+    }
+
     /// Whether it gives one.
     pub(crate) const fn gives_angle(self) -> bool {
         matches!(self, Self::ArcSine | Self::ArcCosine | Self::ArcTangent)
@@ -262,7 +270,8 @@ impl<'a> Scanner<'a> {
 
     /// The groups after `1,` in 1,234,567.
     fn thousands(&mut self, from: usize, whole: &mut String) -> Result<(), Fault> {
-        let mut is_right = (1..=3).contains(&whole.len());
+        // 0,500 is a half to many people, and no thousands to anyone.
+        let mut is_right = (1..=3).contains(&whole.len()) && !whole.starts_with('0');
         while self.rest().starts_with(',') {
             self.skip(",");
             let group = self.run(|c| c.is_ascii_digit());

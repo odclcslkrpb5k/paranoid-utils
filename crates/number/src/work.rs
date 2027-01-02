@@ -55,6 +55,12 @@ pub struct Work {
     pub(crate) log_of_2: Option<(u64, Interval)>,
 }
 
+/// What a step costs beside its multiplications: memory is asked for and given back some times, whatever the length.
+pub(crate) const STEP: u64 = 128;
+
+/// Dividing 64 bits by 32 takes the processor as long as so many multiplications.
+pub(crate) const DIVISION: u64 = 6;
+
 /// Some two seconds: nobody waits longer for a calculator, and every ordinary formula takes a thousandth of it.
 const USUAL: u64 = 1 << 30;
 

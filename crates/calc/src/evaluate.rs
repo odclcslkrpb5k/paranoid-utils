@@ -19,7 +19,7 @@ fn is_percentage(node: &Node) -> bool {
     match &node.form {
         Form::Percent(_) => true,
         Form::Sum(parts) => parts.iter().all(|(_, part)| is_percentage(part)),
-        Form::Negative(of) => is_percentage(of),
+        Form::Negative(of) | Form::Degrees(of) => is_percentage(of),
         Form::Number(_)
         | Form::Constant(_)
         | Form::Product(_)
@@ -45,7 +45,7 @@ impl Evaluator<'_> {
                 .last
                 .cloned()
                 .ok_or_else(|| Fault::new("there is no answer yet".to_owned(), node.at.clone())),
-            Form::Group(of) => self.value(of),
+            Form::Group(of) | Form::Degrees(of) => self.value(of),
             Form::Sum(parts) => self.sum(parts),
             Form::Product(parts) => self.product(parts),
             Form::Negative(of) => self.value(of)?.negated(self.work).map_err(told),

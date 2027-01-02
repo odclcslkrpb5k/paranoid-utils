@@ -1,10 +1,12 @@
 //! The thread that calculates, so that the window never waits.
 
 use std::collections::VecDeque;
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::{io, thread};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use para_number::{Value, Work};
 
@@ -49,14 +51,31 @@ struct Shared {
     changed: Condvar,
 }
 
-/// Ends its thread when it is dropped.
+/// For how long the end of the program waits for what was entered last: longer than one answer may take.
+const LAST_WAIT: Duration = Duration::from_secs(5);
+
+/// How often it looks.
+const LOOK: Duration = Duration::from_millis(1);
+
+/// What a formula of an earlier run may cost: a tenth of a second or so, as the first answer waits for it.
+const REMEMBERED: u64 = 1 << 26;
+
+/// When it is dropped, what was entered is still worked out and written, and its thread ends.
 #[derive(Debug)]
-pub struct Worker(Arc<Shared>);
+pub struct Worker {
+    shared: Arc<Shared>,
+    thread: JoinHandle<()>,
+}
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.0.queue().end();
-        self.0.changed.notify_one();
+        self.shared.queue().end();
+        self.shared.changed.notify_one();
+        // The window is gone by now. The end of the program would end the thread as well, whatever it does.
+        let start = Instant::now();
+        while !self.thread.is_finished() && start.elapsed() < LAST_WAIT {
+            thread::sleep(LOOK);
+        }
     }
 }
 
@@ -106,8 +125,8 @@ impl Worker {
         let shared = Arc::new(Shared::default());
         let ours = Arc::clone(&shared);
         let builder = thread::Builder::new().name("calculator".to_owned()).stack_size(STACK);
-        builder.spawn(move || Calculator { history, last: None, tell }.run(&ours))?;
-        Ok(Self(shared))
+        let thread = builder.spawn(move || Calculator { history, last: None, tell }.run(&ours))?;
+        Ok(Self { shared, thread })
     }
 
     /// Asks what a line comes to that is still typed, in place of the one before.
@@ -124,11 +143,11 @@ impl Worker {
     }
 
     fn ask(&self, ask: Ask) {
-        let mut queue = self.0.queue();
+        let mut queue = self.shared.queue();
         queue.forget_previews();
         queue.asks.push_back(ask);
         drop(queue);
-        self.0.changed.notify_one();
+        self.shared.changed.notify_one();
     }
 }
 
@@ -145,7 +164,11 @@ impl<T: Fn(News)> Calculator<T> {
         while let Some((ask, stop)) = shared.next() {
             match ask {
                 Ask::Preview(number, formula) => {
-                    let row = match answered(&formula, self.last.as_ref(), stop) {
+                    let row = match answered(
+                        &formula,
+                        self.last.as_ref(),
+                        Work::default().stopped_by(stop),
+                    ) {
                         Ok(answer) => Some(row(&answer)),
                         Err(fault) if fault.is_stopped => continue,
                         Err(_) => None,
@@ -153,7 +176,7 @@ impl<T: Fn(News)> Calculator<T> {
                     (self.tell)(News::Preview(number, row));
                 }
                 Ask::Enter(formula) => {
-                    let result = answered(&formula, self.last.as_ref(), stop);
+                    let result = answered(&formula, self.last.as_ref(), Work::default());
                     let result = result.map(|answer| {
                         let row = row(&answer);
                         self.last = Some(answer.value);
@@ -190,14 +213,14 @@ fn row(answer: &Answer) -> Row {
 /// What a row of an earlier run came to: worked out again, unless that gives something else, as with `ans` in it. Then it is what was
 /// shown.
 fn remembered(row: &Row) -> Option<Value> {
-    let again = answered(&row.formula, None, Arc::default()).ok();
+    let again = answered(&row.formula, None, Work::new(REMEMBERED)).ok();
     let same = again.filter(|answer| answer.text == row.answer);
-    same.or_else(|| answered(&row.answer, None, Arc::default()).ok()).map(|answer| answer.value)
+    same.or_else(|| answered(&row.answer, None, Work::new(REMEMBERED)).ok())
+        .map(|answer| answer.value)
 }
 
 /// A fault of ours ends one answer, and not the calculator.
-fn answered(formula: &str, last: Option<&Value>, stop: Arc<AtomicBool>) -> Result<Answer, Fault> {
-    let mut work = Work::default().stopped_by(stop);
+fn answered(formula: &str, last: Option<&Value>, mut work: Work) -> Result<Answer, Fault> {
     catch_unwind(AssertUnwindSafe(|| answer(formula, last, &mut work))).unwrap_or_else(|_| {
         Err(Fault::new("para-calc failed at this: that is a bug in it".to_owned(), 0..0))
     })

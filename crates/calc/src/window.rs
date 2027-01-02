@@ -19,6 +19,9 @@ const LEAST_TAPE: Size = Size::new(200, 80);
 /// The least width of what stands below the line. A longer text is cut, and whole in its tip.
 const LEAST_NOTE: u16 = 200;
 
+/// Of the line, in bytes. Longer than a formula may be, so that one that is too long is told, and not cut and worked out.
+const MOST_LINE: usize = MOST_BYTES * 4;
+
 /// Everything that can happen.
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -87,7 +90,7 @@ impl Calculator {
         let opened = program.open(window, |ui| {
             let root = ui.root();
             let tape = ui.add_view(root, Tape::default(), LEAST_TAPE)?;
-            let line = Entry::new().max_bytes(MOST_BYTES).hint("2 * (3 + 4)");
+            let line = Entry::new().max_bytes(MOST_LINE).hint("2 * (3 + 4)");
             let line = line.on_change(|_| Message::Typed).on_submit(Message::Enter);
             let line = ui.add(root, line)?;
             let answer = ui.add(root, Label::default().dim().shortened(LEAST_NOTE))?;
@@ -248,7 +251,8 @@ impl App for Calculator {
             Message::Change(change) => {
                 self.back = 0;
                 self.worker.change(change);
-                Ok(())
+                // The preview that was asked for is dropped, and `ans` may be gone.
+                self.look(ui)
             }
             Message::Recall { is_earlier } => self.recall(ui, is_earlier),
             Message::Escape => {
@@ -462,6 +466,26 @@ mod tests {
         let place = desk.place(0, Part::Answer);
         desk.click(place, MouseButton::Left, 2);
         assert_eq!(desk.line(), "1.4142135623730950488");
+    }
+
+    #[test]
+    fn what_is_too_long_is_told_and_not_cut() {
+        let mut desk = Desk::new();
+        let long = ["1", &"+1000".repeat(1000)].concat();
+        desk.calculator.update(&mut desk.program, None, Message::Insert(long.clone())).unwrap();
+        desk.press(Key::Enter);
+        desk.until(|desk| desk.note().1);
+        assert_eq!((desk.note().0.as_str(), desk.line()), ("this is too long", long));
+    }
+
+    #[test]
+    fn a_change_of_the_history_is_seen_in_what_is_typed() {
+        let mut desk = Desk::new();
+        desk.enter("7");
+        desk.type_in("ans+1");
+        desk.until(|desk| desk.note().0 == "= 8");
+        desk.calculator.update(&mut desk.program, None, Message::Change(Change::Clear)).unwrap();
+        desk.until(|desk| desk.rows().is_empty() && desk.note().0.is_empty());
     }
 
     #[test]

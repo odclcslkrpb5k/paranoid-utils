@@ -161,18 +161,26 @@ plant_guess_not_put_right() { sed -i 's/^    if borrow {$/    if borrow \&\& div
 plant_rounded_inward() { sed -i 's/let is_away = lost && is_negative == (toward == Toward::Less);/let is_away = lost \&\& is_negative != (toward == Toward::Less);/' "$number/bounds.rs"; }
 plant_rest_of_a_series_forgotten() { sed -i 's/let most = term.size().high.times_bit(1);/let most = term.size().high.times_bit(-200);/' "$number/functions.rs"; }
 plant_digits_from_one_bound() { sed -i 's/if low != high && !is_near {/if low != high \&\& !is_near \&\& high.size >= limit {/' "$number/decimal.rs"; }
+# shellcheck disable=SC2016 # the marks are Markdown's
 plant_taken_for_one() { sed -i '/^    \/\/ As in `with_digits`.$/{n;s/saturating_sub(1)/saturating_add(1)/}' "$number/decimal.rs"; }
 plant_marked_exact() { sed -i 's/^                is_exact: false,$/                is_exact: digits.place == 0,/' "$number/decimal.rs"; }
 plant_hidden_by_a_power() { sed -i 's/            if is_partial {/            if is_partial \&\& steps > 4000 {/' "$number/value.rs"; }
-plant_chain_without_end() { sed -i 's/^const MOST_STEPS: u32 = 400;/const MOST_STEPS: u32 = u32::MAX;/' "$number/value.rs"; }
+plant_chain_without_end() { sed -i 's/^const MOST_STEPS: u32 = 400;/const MOST_STEPS: u32 = 4_000_000;/' "$number/value.rs"; }
 plant_percent_of_nothing() { sed -i 's/if is_percentage && !is_share {/if is_percentage \&\& !is_share \&\& !is_less {/' "$calc/evaluate.rs"; }
 plant_read_one_way() { sed -i 's/^        divided.map(|before| {$/        divided.filter(|_| self.at == 0).map(|before| {/' "$calc/read.rs"; }
-plant_angle_without_its_unit() { sed -i 's/added.push((at.end, ")°"));/added.push((at.end, ")"));/' "$calc/read.rs"; }
+plant_angle_without_its_unit() { sed -i 's/if is_simple { "°" } else { " deg" }/if is_simple { "°" } else { " " }/' "$calc/read.rs"; }
 plant_nested_without_end() { sed -i 's/if self.depth >= MOST_DEPTH {/if self.depth > MOST_DEPTH {/' "$calc/read.rs"; }
 plant_history_for_everybody() { sed -i 's/^const FILE_MODE: u32 = 0o600;/const FILE_MODE: u32 = 0o644;/' "$calc/history.rs"; }
-plant_other_window_forgotten() { sed -i 's/            Ok(rows) => {$/            Ok(mut rows) => {\n                rows.drain(..rows.len().saturating_sub(1));/' "$calc/history.rs"; }
+plant_other_window_forgotten() { sed -i 's/^    let mut rows = read(&path)?;/    let mut rows = Vec::new();/' "$calc/history.rs"; }
 plant_link_replaced() { sed -i 's/let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());/let path = path.to_owned();/' "$calc/history.rs"; }
 plant_old_preview_goes_on() { sed -i 's/^            stop.store(true, Ordering::Relaxed);/            stop.store(false, Ordering::Relaxed);/' "$calc/worker.rs"; }
 plant_entered_and_forgotten() { sed -i 's/self.asks.retain(|ask| !matches!(ask, Ask::Preview(..)));/self.asks.clear();/' "$calc/worker.rs"; }
 plant_one_click_inserts() { sed -i 's/MouseButton::Left) if count == 2 => {/MouseButton::Left) if count <= 2 => {/' "$calc/tape.rs"; }
+# shellcheck disable=SC2016 # the marks are Markdown's
 plant_package_without_a_word() { sed -i '/^| `gethostname` |/d' docs/dependencies.md; }
+plant_angles_in_two_units() { sed -i 's/^            if is_angle(&sum) {/            if is_angle(\&sum) \&\& self.depth == 50 {/' "$calc/read.rs"; }
+plant_work_for_nothing() { sed -i 's/^pub(crate) const STEP: u64 = 128;/pub(crate) const STEP: u64 = 1;/' "$number/work.rs"; }
+plant_far_bounds_taken_for_a_tie() { sed -i 's/^const NOTHING: i64 = -64;/const NOTHING: i64 = 64;/' "$number/decimal.rs"; }
+plant_unwritten_row_forgotten() { sed -i 's/^        self.waiting.push(change.clone());/        self.waiting.clear();\n&/' "$calc/history.rs"; }
+plant_last_entry_lost() { sed -i 's/while !self.thread.is_finished() \&\&/while self.thread.is_finished() \&\&/' "$calc/worker.rs"; }
+plant_long_line_cut() { sed -i 's/^const MOST_LINE: usize = MOST_BYTES \* 4;/const MOST_LINE: usize = MOST_BYTES;/' "$calc/window.rs"; }

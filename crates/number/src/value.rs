@@ -1,12 +1,12 @@
 //! What a formula comes to: a fraction or a fraction of pi where that can be, and else how to work it out to any number of digits.
 
 use std::cmp::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::bounds::{Float, Interval, Scale};
 use crate::natural::Natural;
 use crate::ratio::{Integer, Ratio};
-use crate::work::{Error, Work};
+use crate::work::{DIVISION, Error, STEP, Work};
 
 /// The longest whole numbers in a fraction, in bits: 19,700 digits. What gets longer goes on as bounds, which cost no more however long
 /// it is. Lowest terms take a few hundredths of a second at this length, and four times that at twice the length.
@@ -18,8 +18,11 @@ const FIRST: u64 = 128;
 /// Bits for the last: 1,200 digits. What they do not settle is most likely equal.
 pub(crate) const LAST: u64 = 4096;
 
-/// How many steps a value remembers. A longer history, as of `ans` used again and again, is worked out once to `LAST` bits, and goes on
-/// from there. It bounds the time for an answer, and how deep the calls go.
+/// Bits for what is settled, below: 600 digits, half of `LAST`, as all steps are worked out at once there.
+const SETTLED: u64 = 2048;
+
+/// How many steps a value remembers. A longer history, as of `ans` used again and again, is worked out once to `SETTLED` bits, and goes
+/// on from there. It bounds the time for an answer, and how deep the calls go.
 const MOST_STEPS: u32 = 400;
 
 /// Roots up to this degree are looked for among the fractions, so that `8^(1/3)` is 2.
@@ -60,6 +63,8 @@ struct Node {
     step: Step,
     /// It and all it is made from, each as often as it is used.
     steps: u32,
+    /// The closest bounds so far, and with how many bits: a step that is used twice, or asked again, is worked out once.
+    known: Mutex<Option<(u64, Interval)>>,
 }
 
 #[derive(Debug)]
@@ -141,7 +146,7 @@ impl Value {
         // before 0 times it, or its power of 0, hides it.
         let is_partial =
             matches!(step, Step::Divide(..) | Step::Tangent(_) | Step::ArcSine(_) | Step::Exp(_));
-        let node = Node { step, steps };
+        let node = Node { step, steps, known: Mutex::default() };
         if steps <= MOST_STEPS {
             let value = Self(Form::Real(Arc::new(node)));
             if is_partial {
@@ -149,8 +154,9 @@ impl Value {
             }
             return Ok(value);
         }
-        let bounds = Scale { precision: LAST, work }.node(&node)?;
-        Ok(Self(Form::Real(Arc::new(Node { step: Step::Settled(bounds), steps: 1 }))))
+        let bounds = Scale { precision: SETTLED, work }.node(&node)?;
+        let node = Node { step: Step::Settled(bounds), steps: 1, known: Mutex::default() };
+        Ok(Self(Form::Real(Arc::new(node))))
     }
 
     fn steps(&self) -> u32 {
@@ -775,23 +781,47 @@ impl Value {
             return Self::real(Step::Factorial(of), work);
         }
         let mut product = Natural::one();
-        for factor in 2..=of {
-            work.spend(product.bits().wrapping_shr(5).saturating_add(1))?;
+        for factor in factors(of) {
+            work.spend(product.bits().wrapping_shr(5).saturating_add(STEP))?;
             product = product.times_small(factor);
         }
         Ok(Self::exact(Ratio::from(Integer::new(false, product))))
     }
 }
 
+/// The numbers from 2 to `of`, multiplied with each other as far as they fit 32 bits: one long multiplication for some.
+fn factors(of: u32) -> impl Iterator<Item = u32> {
+    let mut next = 2_u32;
+    std::iter::from_fn(move || {
+        let mut factor = 1_u32;
+        while next <= of
+            && let Some(product) = factor.checked_mul(next)
+        {
+            factor = product;
+            next = next.saturating_add(1);
+        }
+        (factor > 1).then_some(factor)
+    })
+}
+
 /// The power of `base` that `of` is, if it is one.
 fn whole_log(of: &Natural, base: u32, work: &mut Work) -> Result<Option<i64>, Error> {
     let mut rest = of.clone();
     let mut power = 0_i64;
+    // The highest power that fits 32 bits first, as often as it goes.
+    let most = u32::MAX.checked_ilog(base).unwrap_or(1);
+    let mut step = base.saturating_pow(most);
+    let mut each = i64::from(most);
     while !rest.is_one() {
-        work.spend(rest.bits().wrapping_shr(5).saturating_add(1))?;
-        let (quotient, 0) = rest.divided_by_small(base) else { return Ok(None) };
-        rest = quotient;
-        power = power.saturating_add(1);
+        work.spend(rest.bits().wrapping_shr(5).saturating_mul(DIVISION).saturating_add(STEP))?;
+        match rest.divided_by_small(step) {
+            (quotient, 0) => {
+                rest = quotient;
+                power = power.saturating_add(each);
+            }
+            _ if step == base => return Ok(None),
+            _ => (step, each) = (base, 1),
+        }
     }
     Ok(Some(power))
 }
@@ -810,6 +840,17 @@ impl Scale<'_> {
 
     /// The depth of these calls is at most `MOST_STEPS`.
     fn node(&mut self, node: &Node) -> Result<Interval, Error> {
+        let known = node.known.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some((_, bounds)) = known.filter(|(precision, _)| *precision >= self.precision) {
+            return self.rounded(bounds);
+        }
+        let bounds = self.step(node)?;
+        *node.known.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((self.precision, bounds.clone()));
+        Ok(bounds)
+    }
+
+    fn step(&mut self, node: &Node) -> Result<Interval, Error> {
         let mut values = Vec::new();
         for part in node.step.parts().into_iter().flatten() {
             values.push(self.value(part)?);
@@ -853,8 +894,8 @@ impl Scale<'_> {
         // Twenty more bits for a million steps, each of which loses less than one.
         let scale = self.finer(u64::from(u32::BITS));
         let mut product = Interval::from(1);
-        for factor in 2..=of {
-            scale.work.spend(scale.precision.wrapping_shr(4))?;
+        for factor in factors(of) {
+            scale.work.spend(STEP.saturating_mul(2).saturating_add(scale.precision))?;
             product = scale.times_small(&product, factor)?;
         }
         self.rounded(product)

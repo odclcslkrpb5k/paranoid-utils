@@ -6,6 +6,11 @@
 #
 # para-color. Memory running out for lists of four curves at most, and for room that was asked for before, where it is an
 # error. It runs in the confined child.
+#
+# para-number. Memory running out, where numbers are made: each has at most 2^24 bits, `Work` bounds how many are made, and a value
+# remembers at most 400 steps. `clamp` is between -1 and 1. The traps are a count of 2^63 users of one number. `concat` adds the
+# lengths of a few short texts, and `from_usize` is a width of at most 30 places. All of it runs on the calculator's thread, where a
+# panic is caught and told.
 para-color: <para_color::profile::Bytes>::curves -> alloc::raw_vec::handle_error (through <core::iter::adapters::map::Map as core::iter::traits::iterator::Iterator>::collect)
 para-color: <para_color::profile::Profile>::read -> alloc::alloc::handle_alloc_error (through <alloc::boxed::Box>::new)
 para-color: <para_color::table::Grid>::new -> alloc::raw_vec::handle_error (through <alloc::vec::Vec>::push)
@@ -27,3 +32,44 @@ para-json: <para_json::value::Number>::from_json -> alloc::raw_vec::handle_error
 para-json: <para_json::value::Value as core::convert::From<&str>>::from -> alloc::raw_vec::handle_error (through <str as alloc::borrow::ToOwned>::to_owned)
 para-json: <para_json::value::Value as core::convert::From<u64>>::from -> alloc::raw_vec::handle_error (through <u64 as alloc::string::ToString>::to_string)
 para-json: para_json::read::locate -> core::panicking::panic_const::panic_const_add_overflow (through <core::str::iter::Matches as core::iter::traits::iterator::Iterator>::count)
+para-number: <para_number::bounds::Float as core::cmp::Ord>::clamp -> core::panicking::panic
+para-number: <para_number::bounds::Scale>::multiply -> alloc::raw_vec::handle_error (through <alloc::vec::Vec>::push)
+para-number: <para_number::bounds::Scale>::step -> alloc::raw_vec::handle_error (through <alloc::vec::Vec>::push)
+para-number: <para_number::natural::Natural as core::clone::Clone>::clone -> alloc::raw_vec::handle_error (through <alloc::vec::Vec as core::clone::Clone>::clone)
+para-number: <para_number::natural::Natural as core::convert::From<u64>>::from -> alloc::alloc::handle_alloc_error (through <alloc::boxed::Box>::new_uninit)
+para-number: <para_number::natural::Natural>::divided_by -> alloc::raw_vec::handle_error (through <alloc::vec::Vec>::push)
+para-number: <para_number::natural::Natural>::divided_by -> alloc::raw_vec::handle_error (through <alloc::vec::Vec>::resize)
+para-number: <para_number::natural::Natural>::divided_by_small -> alloc::raw_vec::handle_error (through <core::iter::adapters::map::Map as core::iter::traits::iterator::Iterator>::collect)
+para-number: <para_number::natural::Natural>::minus -> alloc::raw_vec::handle_error (through <core::iter::adapters::map::Map as core::iter::traits::iterator::Iterator>::collect)
+para-number: <para_number::natural::Natural>::one -> alloc::alloc::handle_alloc_error (through <alloc::boxed::Box>::new_uninit)
+para-number: <para_number::natural::Natural>::plus -> alloc::raw_vec::handle_error (through <alloc::vec::Vec>::push)
+para-number: <para_number::natural::Natural>::plus -> alloc::raw_vec::handle_error (through <core::iter::adapters::map::Map as core::iter::traits::iterator::Iterator>::collect)
+para-number: <para_number::natural::Natural>::shifted_down -> alloc::raw_vec::handle_error (through <core::iter::adapters::map::Map as core::iter::traits::iterator::Iterator>::collect)
+para-number: <para_number::natural::Natural>::shifted_up -> alloc::raw_vec::handle_error (through <alloc::vec::Vec>::push)
+para-number: <para_number::natural::Natural>::shifted_up -> alloc::raw_vec::handle_error (through alloc::vec::from_elem)
+para-number: <para_number::natural::Natural>::times -> alloc::raw_vec::handle_error (through alloc::vec::from_elem)
+para-number: <para_number::natural::Natural>::times_small -> alloc::raw_vec::handle_error (through <alloc::vec::Vec>::push)
+para-number: <para_number::natural::Natural>::times_small -> alloc::raw_vec::handle_error (through <core::iter::adapters::map::Map as core::iter::traits::iterator::Iterator>::collect)
+para-number: <para_number::natural::Natural>::to_digits -> alloc::raw_vec::handle_error (through <[alloc::string::String]>::concat)
+para-number: <para_number::natural::Natural>::to_digits -> alloc::raw_vec::handle_error (through <alloc::vec::Vec>::push)
+para-number: <para_number::natural::Natural>::to_digits -> alloc::raw_vec::handle_error (through <str as alloc::borrow::ToOwned>::to_owned)
+para-number: <para_number::natural::Natural>::to_digits -> alloc::raw_vec::handle_error (through alloc::fmt::format)
+para-number: <para_number::natural::Natural>::to_digits -> core::option::expect_failed (through <[alloc::string::String]>::concat)
+para-number: <para_number::natural::Natural>::to_digits -> core::panicking::panic_fmt (through <[alloc::string::String]>::concat)
+para-number: <para_number::value::Form as core::clone::Clone>::clone -> llvm.trap (through <alloc::sync::Arc as core::clone::Clone>::clone)
+para-number: <para_number::value::Value>::decimal -> alloc::raw_vec::handle_error (through <[&str]>::concat)
+para-number: <para_number::value::Value>::decimal -> core::option::expect_failed (through <[&str]>::concat)
+para-number: <para_number::value::Value>::decimal_text::{closure#0}::{closure#0} -> alloc::raw_vec::handle_error (through <str as alloc::borrow::ToOwned>::to_owned)
+para-number: <para_number::value::Value>::exact -> alloc::alloc::handle_alloc_error (through <alloc::sync::Arc>::new)
+para-number: <para_number::value::Value>::fraction_power -> alloc::alloc::handle_alloc_error (through <alloc::sync::Arc>::new)
+para-number: <para_number::value::Value>::fraction_power -> llvm.trap (through <alloc::sync::Arc as core::clone::Clone>::clone)
+para-number: <para_number::value::Value>::log_to -> llvm.trap (through <alloc::sync::Arc as core::clone::Clone>::clone)
+para-number: <para_number::value::Value>::of_pi -> alloc::alloc::handle_alloc_error (through <alloc::sync::Arc>::new)
+para-number: <para_number::value::Value>::power_of_power -> llvm.trap (through <alloc::sync::Arc as core::clone::Clone>::clone)
+para-number: <para_number::value::Value>::real -> alloc::alloc::handle_alloc_error (through <alloc::sync::Arc>::new)
+para-number: <para_number::value::Value>::times -> llvm.trap (through <alloc::sync::Arc as core::clone::Clone>::clone)
+para-number: <para_number::work::Work>::new -> alloc::alloc::handle_alloc_error (through <alloc::sync::Arc as core::default::Default>::default)
+para-number: para_number::decimal::exact -> alloc::raw_vec::handle_error (through <str as alloc::borrow::ToOwned>::to_owned)
+para-number: para_number::decimal::written -> alloc::raw_vec::handle_error (through <str>::repeat)
+para-number: para_number::decimal::written -> alloc::raw_vec::handle_error (through alloc::fmt::format)
+para-number: para_number::decimal::written -> core::panicking::panic_fmt (through <core::fmt::rt::Argument>::from_usize)

@@ -29,8 +29,8 @@ fn an_answer_used_twice_each_time_costs_no_more() {
     for _ in 0..40 {
         last = last.plus(&last, work).unwrap();
     }
-    // (sqrt(2) + pi) * 2^40
-    assert_eq!(text(&last), "5009155616254.4563553");
+    // (sqrt(2) + pi) * 2^40, by GNU bc.
+    assert_eq!(text(&last), "5009161908345.3742959");
 }
 
 #[test]

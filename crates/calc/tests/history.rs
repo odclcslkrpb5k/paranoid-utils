@@ -4,7 +4,9 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
+use std::thread;
 use std::time::Duration;
 
 use para_calc::history::{Change, History, MOST_ROWS, Row};
@@ -114,6 +116,35 @@ fn a_damaged_file_gives_what_is_whole_in_it() {
 }
 
 #[test]
+fn a_row_that_could_not_be_written_is_with_the_next() {
+    let folder = Folder::new("later");
+    let file = folder.file();
+    let mut history = open(&file);
+    history.change(&Change::Add(row("1", "1"))).unwrap();
+    let blocked = file.with_file_name("history.new");
+    fs::create_dir(&blocked).unwrap();
+    assert!(history.change(&Change::Add(row("2", "2"))).is_err());
+    fs::remove_dir(&blocked).unwrap();
+    history.change(&Change::Add(row("3", "3"))).unwrap();
+    let all = [row("1", "1"), row("2", "2"), row("3", "3")];
+    assert_eq!((history.rows(), open(&file).rows()), (&all[..], &all[..]));
+}
+
+#[test]
+fn a_pipe_in_the_place_of_a_file_keeps_nobody_waiting() {
+    for name in ["history", "history.lock"] {
+        let folder = Folder::new(&["pipe-", name].concat());
+        let file = folder.file();
+        fs::create_dir(file.parent().unwrap()).unwrap();
+        let made = Command::new("mkfifo").arg(file.with_file_name(name)).status().unwrap();
+        assert!(made.success());
+        let (tell, heard) = channel();
+        thread::spawn(move || tell.send(open(&file).change(&Change::Add(row("1", "1"))).is_err()));
+        assert_eq!(heard.recv_timeout(PATIENCE), Ok(true), "{name}");
+    }
+}
+
+#[test]
 fn a_link_stays_a_link() {
     let folder = Folder::new("link");
     let (file, real) = (folder.file(), folder.0.join("real"));
@@ -218,8 +249,8 @@ fn what_was_entered_is_done_whatever_is_typed_next_and_after_the_window_closes()
     worker.enter("1000000!".to_owned());
     worker.preview(1, "2".to_owned());
     worker.enter("3".to_owned());
-    drop(worker);
-    while heard.recv_timeout(PATIENCE).is_ok() {}
+    // As the end of the program does, which ends every thread.
+    drop((worker, heard));
     let rows = open(&folder.file());
     let answers: Vec<&str> = rows.rows().iter().map(|row| &*row.answer).collect();
     assert_eq!(answers, ["8.2639316883312400624e5565708", "3"]);

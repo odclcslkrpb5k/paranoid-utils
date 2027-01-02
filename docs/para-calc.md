@@ -49,6 +49,10 @@ Where calculators differ, this one does as follows:
 - `2pi` and `2(3+4)` multiply. `1/2pi` can be read two ways, so it is refused with both spelled out. This eliminates the
   wrong guess; a rule in a manual would only administer it.
 
+- Angles are in degrees, with or without `°`. `rad` stands at the end, of a formula or of what is in parentheses, and is for all of
+  that: `sin(pi/6 rad)`. Where part of it is in degrees it is refused: `30° + (pi/6 rad)` is 60.
+- `7 % 3` and `7 % -3` are refused, with a word on `mod`. So is `0,5`: a comma separates thousands.
+
 Not in the first version: units, variables, functions of your own, complex numbers, graphs.
 
 ## 3. Numbers
@@ -93,6 +97,10 @@ Ordinary programs calculate with 64-bit floating point, where `0.1 + 0.2` is 0.3
    paranoid-ui's gallery at `d2f9ee3`, built that way, is one file of 7 MB and ran on a virtual display (2027-01-02).
 
 An independent review, then CI, then `main`, as before.
+
+Done on 2027-01-02: 1, 2 and 3, and an independent review, whose twelve findings each have a test. Open: inserting at the cursor, and
+pasted text of several lines, whose line ends the toolkit leaves out, so that `12` above `34` is pasted as `1234`. Both are
+asked of paranoid-ui.
 
 ## 7. Settled by the owner, 2027-01-02
 

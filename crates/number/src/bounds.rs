@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 
 use crate::natural::Natural;
 use crate::ratio::{Integer, Ratio};
-use crate::work::{Error, Work};
+use crate::work::{Error, STEP, Work};
 
 /// The largest power of 2, and the smallest when negative: room for `9^9^9`, which has 370 million digits. What is beyond is refused,
 /// as its exponent alone would need the digits that are shown.
@@ -313,7 +313,7 @@ impl Scale<'_> {
     }
 
     pub(crate) fn add(&mut self, a: &Interval, b: &Interval) -> Result<Interval, Error> {
-        self.work.spend(self.precision)?;
+        self.work.spend(STEP.saturating_mul(2).saturating_add(self.precision))?;
         Ok(Interval {
             low: a.low.plus(&b.low, Toward::Less, self.precision)?,
             high: a.high.plus(&b.high, Toward::More, self.precision)?,
@@ -366,7 +366,7 @@ impl Scale<'_> {
 
     /// By a number that is not zero.
     pub(crate) fn divide_small(&mut self, a: &Interval, by: u32) -> Result<Interval, Error> {
-        self.work.spend(self.precision.wrapping_shr(3))?;
+        self.work.spend(STEP.saturating_mul(2).saturating_add(self.precision))?;
         let bits = self.precision.saturating_add(u64::from(u32::BITS)).saturating_add(2);
         let end = |of: &Float| {
             let up = bits.saturating_sub(of.mantissa.size.bits());

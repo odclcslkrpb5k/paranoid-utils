@@ -86,7 +86,7 @@ pub fn answer(formula: &str, last: Option<&Value>, work: &mut Work) -> Result<An
 fn is_angle(node: &Node) -> bool {
     match &node.form {
         Form::Call(function, _) => function.gives_angle(),
-        Form::Radians(_) => true,
+        Form::Radians(_) | Form::Degrees(_) => true,
         Form::Group(of) => is_angle(of),
         Form::Number(_)
         | Form::Constant(_)

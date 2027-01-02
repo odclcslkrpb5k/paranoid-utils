@@ -84,7 +84,8 @@ def power(base, exponent):
         if abs(exponent) > LARGE:
             raise Skip
         if base == 0 and exponent < 0:
-            raise Wrong
+            # Of the decimal module a zero may be something too small for it.
+            raise Skip if isinstance(base, Decimal) else Wrong
         if exponent == 0:
             return Fraction(1)
         if isinstance(base, Fraction) and abs(exponent) * max(base.numerator.bit_length(), base.denominator.bit_length()) > MOST_BITS:

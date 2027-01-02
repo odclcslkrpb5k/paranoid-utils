@@ -45,6 +45,8 @@ pub(crate) enum Form {
     Power(Box<Node>, Box<Node>),
     Factorial(Box<Node>),
     Percent(Box<Node>),
+    /// Said to be in degrees, which every angle is anyway.
+    Degrees(Box<Node>),
     /// So many radians, as an angle in degrees.
     Radians(Box<Node>),
     /// What is in parentheses.
@@ -64,8 +66,8 @@ struct Reader<'a> {
     words: &'a [Word],
     at: usize,
     depth: u32,
-    /// Angles without a unit: where each is, and whether it takes parentheses to give it one.
-    angles: Vec<(Range<usize>, bool)>,
+    /// Angles without a unit: where each ends, and whether it is one number, or something in parentheses.
+    angles: Vec<(usize, bool)>,
     has_unit: bool,
 }
 
@@ -84,27 +86,36 @@ pub(crate) fn read(text: &str) -> Result<Tree, Fault> {
     Ok(Tree { root, text })
 }
 
-fn with_units(text: &str, mut angles: Vec<(Range<usize>, bool)>) -> String {
-    // What is put in, and before which byte. Angles may be inside of others.
-    let mut added = Vec::new();
-    for (at, is_simple) in angles.drain(..) {
-        if is_simple {
-            added.push((at.end, "°"));
-        } else {
-            added.push((at.start, "("));
-            added.push((at.end, ")°"));
-        }
-    }
-    added.sort_by_key(|(at, _)| *at);
+fn with_units(text: &str, mut angles: Vec<(usize, bool)>) -> String {
+    // Angles may be inside of others, which are read to their ends later.
+    angles.sort_by_key(|(end, _)| *end);
     let mut whole = String::new();
     let mut from = 0;
-    for (at, what) in added {
-        whole.push_str(text.get(from..at).unwrap_or_default());
-        whole.push_str(what);
-        from = at;
+    for (end, is_simple) in angles {
+        whole.push_str(text.get(from..end).unwrap_or_default());
+        // After a sum the word, as with radians: the sign would seem to belong to its last number alone.
+        whole.push_str(if is_simple { "°" } else { " deg" });
+        from = end;
     }
     whole.push_str(text.get(from..).unwrap_or_default());
     whole
+}
+
+/// Whether there is an angle in it that is in degrees, whatever unit follows.
+fn is_angle(node: &Node) -> bool {
+    match &node.form {
+        Form::Degrees(_) | Form::Radians(_) => true,
+        Form::Number(_) | Form::Constant(_) => false,
+        Form::Sum(parts) => parts.iter().any(|(_, part)| is_angle(part)),
+        Form::Product(parts) => parts.iter().any(|(_, part)| is_angle(part)),
+        Form::Power(base, exponent) => is_angle(base) || is_angle(exponent),
+        Form::Negative(of) | Form::Factorial(of) | Form::Percent(of) | Form::Group(of) => {
+            is_angle(of)
+        }
+        Form::Call(function, of) => {
+            function.gives_angle() || function.keeps_unit() && of.iter().any(is_angle)
+        }
+    }
 }
 
 fn over(first: &Node, last: &Node) -> Range<usize> {
@@ -161,6 +172,10 @@ impl Reader<'_> {
     fn sum_with_unit(&mut self) -> Result<Node, Fault> {
         let sum = self.sum()?;
         if self.skip(&Kind::Radians) {
+            if is_angle(&sum) {
+                let message = "part of this is in degrees: put parentheses around what is in radians, as in 30° + (pi/6 rad)";
+                return Err(Fault::new(message.to_owned(), sum.at.start..self.end()));
+            }
             self.has_unit = true;
             let at = sum.at.start..self.end();
             return Ok(Node { form: Form::Radians(Box::new(sum)), at });
@@ -291,16 +306,37 @@ impl Reader<'_> {
             } else if kind == Kind::Percent {
                 node = Node { form: Form::Percent(Box::new(node)), at };
             } else {
-                // Angles are in degrees anyway.
                 self.has_unit = true;
+                node = Node { form: Form::Degrees(Box::new(node)), at };
             }
             seen.push(kind);
         }
-        if let (Form::Percent(_), Some(Kind::Number(_))) = (&node.form, self.next()) {
-            let message = "% is per cent: what is left over from a division is written 7 mod 3";
-            return Err(Fault::new(message.to_owned(), node.at));
+        if let Form::Percent(_) = node.form {
+            self.is_remainder(&node)?;
         }
         Ok(node)
+    }
+
+    /// Refuses `7 % 3`, and `7 % -3`, which looks like it: with a space before the sign of a number and none after.
+    fn is_remainder(&self, percent: &Node) -> Result<(), Fault> {
+        let end = percent.at.end;
+        let mut next = self.words.get(self.at..).unwrap_or_default().iter();
+        let first = next.next();
+        let is_one = match first.map(|word| &word.kind) {
+            Some(Kind::Number(_)) => true,
+            Some(Kind::Plus | Kind::Minus) => {
+                let sign = first.map_or(end..end, |word| word.at.clone());
+                let number = next.next().filter(|word| matches!(word.kind, Kind::Number(_)));
+                sign.start > end && number.is_some_and(|word| word.at.start == sign.end)
+            }
+            _ => false,
+        };
+        if is_one {
+            let message =
+                "% is per cent: write 7 mod 3 for what is left over, or 7% - 3 to take off 3";
+            return Err(Fault::new(message.to_owned(), percent.at.clone()));
+        }
+        Ok(())
     }
 
     fn atom(&mut self) -> Result<Node, Fault> {
@@ -373,7 +409,7 @@ impl Reader<'_> {
                 angle.form,
                 Form::Number(_) | Form::Constant(_) | Form::Group(_) | Form::Call(..)
             );
-            self.angles.push((angle.at.clone(), is_simple));
+            self.angles.push((angle.at.end, is_simple));
         }
         // A unit in here says nothing of what is around.
         self.has_unit = had_unit;

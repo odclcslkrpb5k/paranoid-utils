@@ -343,6 +343,15 @@ mod tests {
     use super::*;
     use crate::work::Work;
 
+    #[test]
+    fn the_rest_is_as_large_as_its_last_term_twice() {
+        let scale = &mut Scale { precision: 64, work: &mut Work::default() };
+        let term = Interval::from(-1).times_bit(-10);
+        let sum = scale.with_rest(&Interval::from(1), &term).unwrap();
+        let (low, high) = (Float::from(511).times_bit(-9), Float::from(513).times_bit(-9));
+        assert!(sum.low <= low && sum.high >= high);
+    }
+
     /// With few bits and with many: the closer bounds have to lie within the wider ones, as the true value is in both.
     #[test]
     fn what_is_left_out_of_a_series_is_in_the_bounds() {

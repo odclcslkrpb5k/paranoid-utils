@@ -4,7 +4,7 @@
 
 use std::cmp::Ordering;
 
-use crate::work::{Error, Work};
+use crate::work::{DIVISION, Error, STEP, Work};
 
 /// Half of what the processor multiplies into, so that no product is lost.
 const LIMB_BITS: u64 = 32;
@@ -203,7 +203,7 @@ impl Natural {
 
     pub(crate) fn times(&self, other: &Self, work: &mut Work) -> Result<Self, Error> {
         let (ours, others) = (count(self.0.len()), count(other.0.len()));
-        work.spend(ours.saturating_mul(others).saturating_add(1))?;
+        work.spend(ours.saturating_mul(others).saturating_add(STEP))?;
         if self.bits().saturating_add(other.bits()) > MOST_BITS {
             return Err(Error::TooLarge);
         }
@@ -249,18 +249,21 @@ impl Natural {
         if divisor.is_zero() {
             return Err(Error::DivisionByZero);
         }
+        work.spend(STEP)?;
         if self < divisor {
-            work.spend(1)?;
             return Ok((Self::default(), self.clone()));
         }
         if let [only] = *divisor.0.as_slice() {
-            work.spend(count(self.0.len()))?;
+            work.spend(count(self.0.len()).saturating_mul(DIVISION))?;
             let (quotient, rest) = self.divided_by_small(only);
             return Ok((quotient, Self::from(u64::from(rest))));
         }
         let (ours, others) = (count(self.0.len()), count(divisor.0.len()));
         let rounds = ours.saturating_sub(others).saturating_add(1);
-        work.spend(rounds.saturating_mul(others))?;
+        // Each limb of the quotient takes two divisions, and both numbers are shifted twice.
+        let each = others.saturating_add(DIVISION.saturating_mul(2));
+        let shifts = ours.saturating_add(others).saturating_mul(2);
+        work.spend(rounds.saturating_mul(each).saturating_add(shifts))?;
         // So that the divisor's first bit is set: then a guess from its first two limbs is at most one too high.
         let up = divisor.0.last().map_or(0, |limb| u64::from(limb.leading_zeros()));
         let divisor = divisor.shifted_up(up)?;
@@ -327,6 +330,8 @@ impl Natural {
 
     /// From digits of a base up to 36; anything else among them is left out.
     pub(crate) fn from_digits(digits: &str, base: u32) -> Self {
+        // `to_digit` knows no others.
+        let base = base.clamp(2, 36);
         let mut number = Self::default();
         for digit in digits.chars().filter_map(|c| c.to_digit(base)) {
             number = number.times_small(base).plus(&Self::from(u64::from(digit)));

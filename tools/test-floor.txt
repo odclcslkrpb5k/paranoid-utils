@@ -1,3 +1,7 @@
+para-calc 9
+para-calc::bin/para-calc 0
+para-calc::formulas 13
+para-calc::history 9
 para-color 0
 para-color::color 8
 para-confine 3
@@ -10,3 +14,5 @@ para-convert::faults 6
 para-convert::films 16
 para-json 0
 para-json::json 13
+para-number 8
+para-number::number 3

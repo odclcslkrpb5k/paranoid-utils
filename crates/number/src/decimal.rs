@@ -12,6 +12,10 @@ const EXACT_DIGITS: u32 = 30;
 /// Else this many, as the nearest: more than any measurement has, and beyond the 17 of ordinary programs.
 const DIGITS: u32 = 20;
 
+/// Two bounds whose difference is below 2 to this power, where the last digit shown is 1, are one number for all that is shown: a
+/// tie that closer bounds won't decide either.
+const NOTHING: i64 = -64;
+
 /// Numbers below 0.000001 are written with an exponent.
 const LEAST_PLACE: i64 = -6;
 
@@ -138,7 +142,8 @@ fn nearest(size: &Interval, scale: &mut Scale<'_>) -> Result<Option<Digits>, Err
         }
         // On the last try both are as near as can be: the number lies half way between two, as far as anyone can tell, and a
         // half goes away from zero.
-        let is_near = scale.precision >= LAST && high.plus(&low.negated()) <= Integer::from(1);
+        let width = scale.subtract(&Interval::at(moved.high), &Interval::at(moved.low))?;
+        let is_near = scale.precision >= LAST && width.height() < NOTHING;
         if low != high && !is_near {
             return Ok(None);
         }

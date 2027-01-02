@@ -30,6 +30,9 @@ const BETWEEN_TRIES: Duration = Duration::from_millis(20);
 const FOLDER_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
 
+/// From Linux's `asm-generic/fcntl.h`: does not wait for somebody at the other end, if a pipe has the file's name.
+const O_NONBLOCK: i32 = 0o4000;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub formula: String,
@@ -96,6 +99,8 @@ pub struct History {
     /// Without one, nothing outlives the window.
     path: Option<PathBuf>,
     rows: Vec<Row>,
+    /// What could not be written yet.
+    waiting: Vec<Change>,
 }
 
 /// Where the history is, by the rules for folders on a desktop (XDG Base Directory Specification 0.8).
@@ -113,7 +118,7 @@ impl History {
     #[must_use]
     pub fn open(path: Option<PathBuf>) -> Self {
         let rows = path.as_deref().and_then(|path| read(path).ok()).unwrap_or_default();
-        Self { path, rows }
+        Self { path, rows, waiting: Vec::new() }
     }
 
     #[must_use]
@@ -124,27 +129,22 @@ impl History {
     /// Makes a change, here and in the file.
     ///
     /// # Errors
-    /// When the file could not be replaced. The change is made here all the same.
+    /// When the file could not be replaced. The change is made here all the same, and in the file with the next.
     pub fn change(&mut self, change: &Change) -> io::Result<()> {
-        let Some(path) = &self.path else {
-            change.apply(&mut self.rows);
-            return Ok(());
-        };
-        match replace(path, change) {
-            Ok(rows) => {
-                self.rows = rows;
-                Ok(())
-            }
-            Err(error) => {
-                change.apply(&mut self.rows);
-                Err(error)
-            }
-        }
+        change.apply(&mut self.rows);
+        let Some(path) = &self.path else { return Ok(()) };
+        self.waiting.push(change.clone());
+        // Older ones than there are rows have nothing left to say.
+        let extra = self.waiting.len().saturating_sub(MOST_ROWS);
+        self.waiting.drain(..extra);
+        self.rows = replace(path, &self.waiting)?;
+        self.waiting.clear();
+        Ok(())
     }
 }
 
 fn read(path: &Path) -> io::Result<Vec<Row>> {
-    let mut file = match File::open(path) {
+    let mut file = match OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
@@ -162,8 +162,8 @@ fn read(path: &Path) -> io::Result<Vec<Row>> {
     Ok(rows)
 }
 
-/// Makes the change in the file, and says what is in it then.
-fn replace(path: &Path, change: &Change) -> io::Result<Vec<Row>> {
+/// Makes the changes in the file, and says what is in it then.
+fn replace(path: &Path, changes: &[Change]) -> io::Result<Vec<Row>> {
     // The file itself, where the name is a link to one: the link stays.
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let folder = path.parent().ok_or_else(|| io::Error::other("it is in no folder"))?;
@@ -176,7 +176,9 @@ fn replace(path: &Path, change: &Change) -> io::Result<Vec<Row>> {
     // A file of its own, as the one it guards is another after each change. The lock ends with `_lock`.
     let _lock = lock(&beside(".lock"))?;
     let mut rows = read(&path)?;
-    change.apply(&mut rows);
+    for change in changes {
+        change.apply(&mut rows);
+    }
     let mut text = String::new();
     for row in &rows {
         text.push_str(&row.to_json());
@@ -197,8 +199,9 @@ fn replace(path: &Path, change: &Change) -> io::Result<Vec<Row>> {
 }
 
 fn lock(path: &Path) -> io::Result<File> {
-    let file =
-        OpenOptions::new().write(true).create(true).truncate(false).mode(FILE_MODE).open(path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false).mode(FILE_MODE).custom_flags(O_NONBLOCK);
+    let file = options.open(path)?;
     for _ in 0..TRIES {
         match file.try_lock() {
             Ok(()) => return Ok(file),
