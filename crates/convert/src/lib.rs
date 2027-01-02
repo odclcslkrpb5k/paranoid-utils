@@ -5,15 +5,18 @@
 //! It runs as two processes. This one reads the request, opens files and answers ([`parent`]); for each
 //! file it starts itself again, confined, and that one reads what is in the file ([`child`]).
 
+mod animate;
 mod child;
 mod colours;
 mod decode;
 mod encode;
 pub mod exercise;
 mod fault;
+mod film;
 mod fonts;
 mod format;
 mod gzip;
+mod layers;
 mod notes;
 mod options;
 mod parent;
@@ -21,6 +24,7 @@ mod picture;
 mod request;
 mod talk;
 mod tiff;
+mod track;
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -198,12 +202,14 @@ fn schemas() -> Object {
         .with("from", either("string"))
         .with("width", either("integer"))
         .with("height", either("integer"))
+        .with("frames", either("integer"))
         .with("bytes_in", kind("integer"))
         .with("bytes_out", kind("integer"))
         .with("warnings", warnings)
         .with("error", error.clone());
-    let all = ["ok", "input", "output", "to", "from", "width", "height", "bytes_in", "bytes_out"];
-    let result = object(result, &[&all[..], &["warnings", "error"]].concat());
+    let all = ["ok", "input", "output", "to", "from", "width", "height", "frames"];
+    let result =
+        object(result, &[&all[..], &["bytes_in", "bytes_out", "warnings", "error"]].concat());
     let answer = Object::new()
         .with("ok", kind("boolean"))
         .with("error", error)
@@ -243,7 +249,11 @@ fn line(job: &Planned, report: &Report) {
     }
     let (width, height) = report.size.unwrap_or_default();
     let arrow = if job.settings.dry_run == Some(true) { "would be" } else { "->" };
-    tell(&format!("{input} {arrow} {output} ({width}x{height})"));
+    let frames = match report.frames {
+        Some(frames @ 2..) => format!(", {frames} frames"),
+        _ => String::new(),
+    };
+    tell(&format!("{input} {arrow} {output} ({width}x{height}{frames})"));
     for (_, message) in &report.warnings {
         tell(&format!("  warning: {message}"));
     }

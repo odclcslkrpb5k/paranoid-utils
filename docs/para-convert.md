@@ -44,7 +44,7 @@ para-convert --schema                             # JSON Schemas of request and 
 | `-q`, `--quality` | `quality` | of a JPEG, 1 to 100; default 90 |
 | `--chroma` | `chroma` | colours of a JPEG: `full` (default) or `half` as fine, which is smaller and blurs coloured text |
 | `--background` | `background` | `#rrggbb` behind transparency where the target has none; default white |
-| `--frame` | `frame` | which frame of an animation or picture of an icon, from 1; by default the one that programs for still pictures show, with a warning if there are more |
+| `--frame` | `frame` | only this frame of an animation or picture of an icon, from 1. By default a PNG or GIF gets the whole animation, and other formats the picture that programs for still pictures show, with a warning if there are more |
 | `--srgb` | `srgb` | make the colours sRGB's, for programs that know no profiles; by default only where the target holds no profile |
 | `--strip` | `strip` | leave out EXIF and XMP (place, camera); the colour profile stays |
 | `--force` | `force` | replace an existing output |
@@ -102,7 +102,7 @@ Always exactly one JSON object and a newline on standard output, and always this
  "error": null,
  "results": [
   {"ok": true, "input": "a.png", "output": "a.jpg", "from": "png", "to": "jpeg", "width": 800, "height": 600,
-   "bytes_in": 90211, "bytes_out": 40127, "warnings": [{"code": "alpha_flattened", "message": "…"}], "error": null},
+   "frames": 1, "bytes_in": 90211, "bytes_out": 40127, "warnings": [{"code": "alpha_flattened", "message": "…"}], "error": null},
   {"ok": false, "input": "b.png", "output": "b.jpg", "warnings": [], "error": {"code": "output_exists", "message": "…"}}
  ]}
 ```
@@ -171,7 +171,9 @@ Files:
 | a colour profile that cannot be read | dropped, warn | error |
 | EXIF or XMP | dropped, warn | error |
 | CMYK without a profile that can be read | approximate RGB, warn | error |
-| frames of an animation, other pictures of an icon, pages of a TIFF | the one that programs for still pictures show, warn; `--frame` says which is meant, and is silent | error |
+| frames of an animation, where the target is neither PNG nor GIF; other pictures of an icon, pages of a TIFF | the one that programs for still pictures show, warn; `--frame` says which is meant, and is silent | error |
+| a picture that an animated PNG has beside its animation, for programs that show none | left out, warn | error |
+| pictures shown for less time than a GIF has, or for longer than the target can say | some left out, or shown for less, warn | error |
 | EXIF or XMP that is there and cannot be read yet: PSD, XCF, raw, GIF | not in the output, warn | error |
 | a font that a drawing names and that is not installed, or not in the italic, bold or width asked for | another is used, warn | error |
 | what a decoder does not support | left out, warn | error |
@@ -179,6 +181,32 @@ Files:
 
 Mostly the picture shown by default is the first. An icon gives its largest, and an animated PNG or HEIC may have a picture of its own for
 this, so there `--frame 1` can be another.
+
+**Animations** (GIF, and animated PNG, WebP, AVIF, HEIC and JPEG XL) stay animations in a GIF and in a PNG, with every picture, for how long each is
+shown, and how often all are. `"frames"` in the answer says how many pictures the output has.
+
+- A program that does not know animated PNGs shows the first picture of one.
+- A GIF counts in hundredths of a second, and programs show what is there for less than two of them for ten. So the times are rounded, and what is
+  rounded is made good by the next picture: a long film is never more than two hundredths early or late. Where pictures come faster than 50 a
+  second some are left out, as it would play too slowly otherwise. The last one is never left out. A picture that comes again unchanged is
+  shown longer instead.
+- A time of a hundredth or less is kept as it is. Programs take it for "as you like" in every format. So a film of 100 pictures a second or more
+  is as slow in a GIF as browsers show it anyway.
+- The decoders of AVIF, HEIC and JPEG XL round each time to a thousandth of a second. For AVIF and HEIC the exact ones are read from the file's own
+  table; where pictures are stored in another order than they are shown in, and their times differ, some stay rounded. A JPEG XL that counts in
+  something else than thousandths or hundredths plays too fast or slow, by 2% at 60 pictures a second and 4% at 120, until its decoder tells more.
+- A GIF whose first picture is clear at its edges, and opaque within, is shown by FFmpeg and Pillow with a colour at the edges. By the
+  specification they are clear; the writer, in paranoid-codecs, could say it so that these see it too.
+- Each picture is written as the smallest rectangle that changed. A PNG gets a palette if 256 colours are enough for all its pictures, and
+  alpha only if one needs it: that is found out on the way, and then it is begun again.
+- Sixteen bits become eight, with a warning.
+- All pictures of a file together may have 50 times as many pixels as one may: 10,000,000,000 unless `--max-pixels` says otherwise. What goes
+  beyond is an error, or with `--allow-damaged` the end of the animation.
+- One that is cut short is damaged, as a picture is, and so is a file that should have an animation by what it says of itself, and of which none can
+  be read. A GIF that only lacks its last byte gets a warning: it may have been cut between two pictures, and some programs forget the byte.
+- An AVIF or HEIC may have a still picture beside its film. Nothing tells whether that is another than the first of the film, so nothing is
+  said of it.
+- One whose pictures are of several sizes is taken for a still picture, with a warning.
 
 A file of which nothing can be read is `corrupt`, and `--allow-damaged` does not help it.
 
@@ -268,7 +296,8 @@ replaced; written beside, then renamed. Two differences:
    they are, so that the whole way can be used and tested.
 3. **Encoding and first release.** Done: PNG, JPEG, GIF; installer; GitHub releases each commit on `main` that passed every check.
 4. **Accuracy.** Samples of 16 bits are kept from PNG and TIFF. Colours are made sRGB's by their profiles. To do: the finer samples of AVIF, HEIC and JPEG XL.
-5. **Animations**, then resizing.
+5. **Animations.** Done: into GIF and PNG. To do: 16 bits of an animated PNG.
+6. **Resizing.**
 
 Still missing from step 2:
 
@@ -282,7 +311,7 @@ Still missing from step 2:
 ## 10. Decided by the owner (2027-01-01)
 
 1. EXIF is kept by default, place included.
-2. An animation into a still format takes the first frame, with a warning; `--frame 1` avoids the warning. (§5 says where the picture
+2. An animation into a still format (one that holds no animations) takes the first frame, with a warning; `--frame 1` avoids the warning. (§5 says where the picture
    shown by default is not the first.)
 3. Releases are built and published by GitHub Actions.
 4. HEIC is on in release builds.

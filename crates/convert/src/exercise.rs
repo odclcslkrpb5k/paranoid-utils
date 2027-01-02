@@ -7,11 +7,11 @@ use std::os::unix::ffi::OsStringExt;
 use paranoid_pixels::Size;
 
 use crate::child::{Report, converted};
-use crate::decode::decode;
-use crate::encode::encode;
+use crate::decode::{decode, film};
 use crate::fonts;
 use crate::format::Format;
 use crate::options::{Chroma, Settings};
+use crate::picture::Missing;
 use crate::request::{Asked as Request, from_arguments, from_json};
 use crate::talk::{Ask, Asked};
 
@@ -78,24 +78,28 @@ pub fn convert(data: &[u8]) {
     let fonts = Asked::nobody();
     let mut report = Report::default();
     let result = converted(data.to_vec(), &settings, is(5) == Some(true), &fonts, &mut report);
-    let Ok((pixels, notes, to)) = result else { return };
-    let size = Some(pixels.size());
-    assert_eq!(report.size.and_then(|(width, height)| Size::new(width, height)), size);
-    let encoded = match encode(&pixels, to, &notes, &settings) {
+    // JPEG and GIF have no longer sides than 65535.
+    let is_long = |side: u32| side > u32::from(u16::MAX);
+    let Ok((made, to)) = result else { return };
+    let size = report.size.and_then(|(width, height)| Size::new(width, height));
+    assert!(size.is_some(), "a picture of no size");
+    let Some(size) = size else { return };
+    let encoded = match made.encoded(to, &settings) {
         Ok(encoded) => encoded,
-        // JPEG and GIF have no longer sides than 65535.
         Err(fault) => {
-            let longest = pixels.size().width().max(pixels.size().height());
-            assert!(longest > u32::from(u16::MAX), "{fault:?}");
+            assert!(is_long(size.width().max(size.height())), "{fault:?}");
             return;
         }
     };
     let file = [encoded.head.as_bytes(), &encoded.body].concat();
     assert_eq!(Format::of(&file), Some(to), "what was written is not known again");
     let again = decode(&file, to, None, settings.limits(), &fonts);
-    assert_eq!(
-        again.ok().map(|picture| picture.pixels.size()),
-        size,
-        "what was written cannot be read"
-    );
+    assert!(again.is_ok(), "what was written cannot be read: {:?}", again.err());
+    let Ok(again) = again else { return };
+    assert_eq!(again.pixels.size(), size);
+    assert_eq!(Some(again.count), report.frames);
+    if let Ok(Some((_, mut film))) = film(&file, to, settings.limits()) {
+        while let Ok(Some(_)) = film.next() {}
+        assert_eq!(film.missing, Missing::default(), "what was written is not whole");
+    }
 }

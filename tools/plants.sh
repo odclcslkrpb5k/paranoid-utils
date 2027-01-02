@@ -69,8 +69,8 @@ plant_overwrites() { sed -i 's/^        if !is_forced {$/        if !is_forced \
 plant_leaves_temporary() { sed -i 's/^            drop(fs::remove_file(path));$/            drop(path);/' "$parent"; }
 plant_waits_for_a_pipe() { sed -i 's/const OPEN_FLAGS: i32 = 0o4000 | 0o400;/const OPEN_FLAGS: i32 = 0o400;/' "$parent"; }
 plant_turned_the_wrong_way() { sed -i 's/^        6 => (true, false, true),/        6 => (true, true, false),/; s/^        8 => (true, true, false),/        8 => (true, false, true),/' crates/convert/src/picture.rs; }
-plant_damage_forgotten() { sed -i 's/^        is_whole \&= layer.is_whole;/        is_whole = layer.is_whole;/' crates/convert/src/decode.rs; }
-plant_damage_passed_over() { sed -i 's/^    if picture.missing.is_damaged {/    if picture.missing.is_damaged \&\& picture.count > 1 {/' "$child"; }
+plant_damage_forgotten() { sed -i 's/^        is_whole \&= layer.is_whole;/        is_whole = layer.is_whole;/' crates/convert/src/layers.rs; }
+plant_damage_passed_over() { sed -i 's/^    if missing.is_damaged {/    if missing.is_damaged \&\& missing.is_limited {/' "$child"; }
 plant_wrong_order() { sed -i 's/^            tell(number, convert(job));/            tell(jobs.len().saturating_sub(number).saturating_sub(1), convert(job));/' "$parent"; }
 plant_terminal_obeyed() { sed -i 's/if c.is_control() { char::REPLACEMENT_CHARACTER }/if c == char::MAX { char::REPLACEMENT_CHARACTER }/' "$program"; }
 
@@ -84,13 +84,13 @@ plant_useless_option_ignored() { sed -i 's/("chroma", !is_jpeg \&\& /("chroma", 
 
 format=crates/convert/src/format.rs
 
-plant_two_commits() { sed -i '/^paranoid-avif = /s/rev = "c/rev = "d/' Cargo.toml; }
+plant_two_commits() { sed -i '/^paranoid-avif = /s/rev = "......./rev = "0000000/' Cargo.toml; }
 plant_tga_as_icon() { sed -i 's/^    list > 6 \&\& /    list > 0 \&\& /' "$format"; }
 plant_told_format_ignored() { sed -i 's/settings.from.or_else(|| Format::of(&data)).or(by_name)/Format::of(\&data).or(settings.from).or(by_name)/' "$child"; }
 plant_inks_not_told() { sed -i 's/picture.inks == Inks::ByRule/picture.inks == Inks::None/' crates/convert/src/child.rs; }
 plant_avif_as_heic() { sed -i 's/if has(&\[b"avif", b"avis"\])/if has(\&[b"avix", b"avis"])/' "$format"; }
 plant_pages_not_told() { sed -i 's/count: tiff.map_or(1, Tiff::pages),/count: tiff.map_or(1, Tiff::pages).min(1),/' crates/convert/src/decode.rs; }
-plant_incomplete_not_told() { sed -i 's/picture.missing.is_damaged || picture.missing.is_limited/picture.missing.is_limited/' "$child"; }
+plant_incomplete_not_told() { sed -i 's/let is_cut = is_damaged || lost == Lost::Perhaps;/let is_cut = lost == Lost::Perhaps;/' "$child"; }
 plant_same_file_twice() { sed -i 's/taken.insert(true_name(path), number)/taken.insert(true_name(path).join(path), number)/' "$parent"; }
 plant_killed_not_told() { sed -i 's/_ => failed(ended(status)),/_ => failed(Fault::new(Code::Corrupt, ended(status).message)),/' "$parent"; }
 plant_private_file_shown() { sed -i 's/file.set_permissions(old.permissions)/file.metadata().map(|own| own.permissions() == old.permissions).map(drop)/' "$parent"; }
@@ -138,3 +138,18 @@ plant_unseen_colours_told() { sed -i 's/^        self.is_clipped = is_clipped;/ 
 plant_made_srgb_forgotten() { sed -i 's/^                is_made_srgb: true,/                is_made_srgb: false,/' crates/convert/src/decode.rs; }
 plant_profile_beside_numbers_lost() { sed -i 's/is_weaker && notes.icc.is_some() && notes.cicp.and_then(by_numbers).is_none()/notes.icc.is_some() \&\& (is_weaker || matches!(self, Self::Numbers(_)))/' crates/convert/src/colours.rs; }
 plant_unused_numbers_told() { sed -i '/^            notes.cicp = None;$/d' crates/convert/src/colours.rs; }
+plant_film_slower() { sed -i 's/^        if rest == 0 {$/        if rest == 0 \&\& own == 0 {/' crates/convert/src/animate.rs; }
+plant_last_picture_lost() { sed -i 's/^            self.write(last, shown.unwrap_or(2))?;$/            if let Some(shown) = shown {\n                self.write(last, shown)?;\n            }/' crates/convert/src/animate.rs; }
+plant_plays_once_more() { sed -i 's/more.saturating_sub(1)/more.saturating_sub(0)/' crates/convert/src/animate.rs; }
+plant_film_unlimited() { sed -i 's/{ 4 } else { 50 };/{ 4 } else { 5_000 };/' crates/convert/src/film.rs; }
+plant_cut_film_not_told() { sed -i 's/self.number != self.count;/self.number > self.count;/' crates/convert/src/film.rs; }
+plant_forgotten_end_not_told() { sed -i 's/film.is_cut = !has_end(data);/film.is_cut = !has_end(data) \&\& data.is_empty();/' crates/convert/src/decode.rs; }
+plant_cover_not_told() { sed -i 's/film.has_cover = !animation.default_is_first;/film.has_cover = !animation.default_is_first \&\& animation.plays > 9;/' crates/convert/src/decode.rs; }
+plant_grey_film_coloured() { sed -i 's/    info.channels().count() < 3/    info.channels().count() < 1/' crates/convert/src/decode.rs; }
+plant_put_back_forgotten() { sed -i 's/^        self.undo = match layer.after {$/        let after = if layer.at.0 > 0 { After::Stays } else { layer.after };\n        self.undo = match after {/' crates/convert/src/layers.rs; }
+plant_lost_film_not_told() { sed -i 's/Ok(if is_lost { Lost::Film }/Ok(if is_lost \&\& data.is_empty() { Lost::Film }/' crates/convert/src/decode.rs; }
+plant_cut_webp_not_told() { sed -i 's/film.missing.is_damaged = is_cut_webp(data);/film.missing.is_damaged = is_cut_webp(data) \&\& data.is_empty();/' crates/convert/src/decode.rs; }
+plant_times_rounded() { sed -i 's/            return if self.clock > 0 \&\& apart/            return if self.clock > 100_000_000 \&\& apart/' crates/convert/src/track.rs; }
+plant_same_not_joined() { sed -i 's/            \&\& is_same_in_a_gif(next, &raster)$/            \&\& *next == raster/' crates/convert/src/animate.rs; }
+plant_fine_clock_rounded() { sed -i 's/^    own.max(1)$/    own.min(1).max(1)/' crates/convert/src/animate.rs; }
+plant_rounding_forgotten() { sed -i 's/^                self.late = told.checked_signed_diff(wanted).unwrap_or(0);$/                self.late = told.checked_signed_diff(wanted).unwrap_or(0).min(0).max(0);/' crates/convert/src/animate.rs; }

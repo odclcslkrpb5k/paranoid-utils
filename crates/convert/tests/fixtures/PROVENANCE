@@ -7,3 +7,7 @@ From Cartouche (https://github.com/odclcslkrpb5k/cartouche), crates/formats/test
   photo-420.avif photo-420.heic png-entries.ico text.svg transparent.svg turned.heic turned.jxl
 From paranoid-codecs (https://github.com/odclcslkrpb5k/paranoid-codecs), fuzz/seeds at c4a219d38e6b3228e0c6e9cb2b7e6b1c872f628f:
   flat.hdr (hdr/flat) rgba.dds (dds/rgba) sparse.exr (exr/sparse)
+
+films/: animations from Cartouche's crates/formats/tests/fixtures/anim at the same commit. The PNG beside each has the pictures that are to be
+seen, one below the other: Cartouche's expected ones, which composers that are not of this family made, put together by Pillow.
+  sixty.avif was made here: FFmpeg 6.1.1, its own test picture: -f lavfi -i testsrc2=s=32x24:r=60:d=0.5 -c:v libaom-av1 -crf 50

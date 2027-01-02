@@ -103,7 +103,7 @@ pub(crate) static CHOICES: [Choice; 13] = [
         "frame",
         None,
         Kind::Count(4_294_967_295),
-        "which picture of an animation or icon, from 1 (default: the one that programs for still pictures show, with a warning)",
+        "only this picture of an animation or icon, from 1 (default: a whole animation into PNG and GIF; else the one that programs for still pictures show, with a warning)",
     ),
     choice(
         Key::Srgb,

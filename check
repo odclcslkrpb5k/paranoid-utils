@@ -39,6 +39,9 @@ for kind in avif bmp dds exr heic ico jpg jxl nef psd qoi tga tif ttf webp xcf; 
   binary+=(--binary "crates/convert/tests/fixtures/*.$kind")
 done
 binary+=(--binary "crates/color/tests/fixtures/*.icc")
+for kind in apng avif gif heic jxl png webp; do
+  binary+=(--binary "crates/convert/tests/fixtures/films/*.$kind")
+done
 step "hidden characters" rust-checks hidden-chars "${binary[@]}"
 step "constants" rust-checks constants
 step "secrets" tools/secrets

@@ -63,7 +63,9 @@ macro_rules! fault {
     };
 }
 
-fn count(channels: Channels) -> u8 {
+pub(crate) use fault;
+
+pub(crate) fn count(channels: Channels) -> u8 {
     u8::try_from(channels.count()).unwrap_or(u8::MAX)
 }
 
@@ -72,8 +74,23 @@ fn text(xmp: Option<&[u8]>) -> Option<&str> {
     xmp.and_then(|xmp| std::str::from_utf8(xmp).ok())
 }
 
+/// What a PNG tells beside its pixels.
+pub(crate) fn png_facts(notes: &Notes) -> paranoid_topng::Facts<'_> {
+    paranoid_topng::Facts {
+        cicp: notes.cicp,
+        icc: notes.icc.as_deref(),
+        srgb: notes.srgb,
+        gamma: notes.gamma,
+        chromaticities: notes.chromaticities,
+        density: notes.density.map(|(across, down)| (across, down, true)),
+        exif: notes.exif.as_deref(),
+        xmp: text(notes.xmp.as_deref()),
+        ..paranoid_topng::Facts::default()
+    }
+}
+
 fn png(pixels: &Pixels, notes: &Notes) -> Result<Vec<u8>, Fault> {
-    use paranoid_topng::{Effort, Facts, Picture, Samples, encode};
+    use paranoid_topng::{Effort, Picture, Samples, encode};
     let picture = Picture {
         width: pixels.size().width(),
         height: pixels.size().height(),
@@ -83,18 +100,7 @@ fn png(pixels: &Pixels, notes: &Notes) -> Result<Vec<u8>, Fault> {
             Pixels::Sixteen(own) => Samples::Sixteen(own.samples()),
         },
     };
-    let facts = Facts {
-        cicp: notes.cicp,
-        icc: notes.icc.as_deref(),
-        srgb: notes.srgb,
-        gamma: notes.gamma,
-        chromaticities: notes.chromaticities,
-        density: notes.density.map(|(across, down)| (across, down, true)),
-        exif: notes.exif.as_deref(),
-        xmp: text(notes.xmp.as_deref()),
-        ..Facts::default()
-    };
-    encode(&picture, &facts, Effort::Normal).map_err(fault!(paranoid_topng))
+    encode(&picture, &png_facts(notes), Effort::Normal).map_err(fault!(paranoid_topng))
 }
 
 fn jpeg(raster: &Raster, notes: &Notes, settings: &Settings) -> Result<Vec<u8>, Fault> {

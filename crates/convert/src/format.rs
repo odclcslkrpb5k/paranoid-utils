@@ -106,6 +106,11 @@ impl Format {
         matches!(self, Self::Png | Self::Gif | Self::Pam)
     }
 
+    /// Whether a file of this format, which is written, can hold an animation.
+    pub(crate) fn holds_films(self) -> bool {
+        matches!(self, Self::Png | Self::Gif)
+    }
+
     /// Whether a file of this format, which is written, can hold samples of 16 bits.
     pub(crate) fn holds_depth(self) -> bool {
         matches!(self, Self::Png | Self::Pnm | Self::Pam)

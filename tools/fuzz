@@ -28,6 +28,11 @@ for sample in crates/convert/tests/fixtures/*.*; do
   # To PNG, JPEG, GIF, PNM and PAM; and damaged ones allowed, by the second byte's fourth bit.
   for to in 0 1 2 3 4; do printf '%b' "\\x0$to\\x08" | cat - "$sample" > "$seeds/convert/$name-$to"; done
 done
+# Animations to the two formats that hold them, and one picture of them to a third.
+for sample in crates/convert/tests/fixtures/films/*.*; do
+  name=film-${sample##*/}
+  for to in 0 2 3; do printf '%b' "\\x0$to\\x08" | cat - "$sample" > "$seeds/convert/$name-$to"; done
+done
 # A drawing as gzip packs it, with a name in its head, which most have.
 for to in 0 2; do
   gzip --stdout --name crates/convert/tests/fixtures/text.svg |

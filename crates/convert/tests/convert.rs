@@ -137,7 +137,7 @@ fn a_file_is_converted_for_a_program() {
     let wanted = format!(
         "{}{}",
         r#"{"ok":true,"error":null,"results":[{"ok":true,"input":"a.ppm","output":"b.pam","to":"pam","#,
-        r#""from":"pnm","width":2,"height":1,"bytes_in":26,"bytes_out":65,"warnings":[],"error":null}]}"#
+        r#""from":"pnm","width":2,"height":1,"frames":1,"bytes_in":26,"bytes_out":65,"warnings":[],"error":null}]}"#
     );
     assert_eq!((answer.to_string(), status), (wanted, 0));
     assert_eq!(folder.read("b.pam"), PAM);

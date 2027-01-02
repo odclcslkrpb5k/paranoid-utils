@@ -292,6 +292,19 @@ pub(crate) fn coloured<P: Pixmap>(raster: P) -> Result<P, Fault> {
     })
 }
 
+/// Grey and alpha of RGBA that is all grey. Red stands for all three.
+pub(crate) fn greyed(raster: Raster) -> Result<Raster, Fault> {
+    let Some(channels) = Channels::new(2, true).filter(|_| raster.channels() == Channels::RGBA)
+    else {
+        return Ok(raster);
+    };
+    each(&raster, channels, |pixel, samples| {
+        if let [grey, _, _, alpha] = pixel {
+            samples.extend_from_slice(&[*grey, *alpha]);
+        }
+    })
+}
+
 /// RGB with alpha that came by itself, a byte for each pixel.
 pub(crate) fn with_alpha<P: Pixmap>(raster: &P, alpha: &[P::Sample]) -> Result<P, Fault> {
     let mut alpha = alpha.iter();
@@ -311,27 +324,58 @@ pub(crate) fn is_half_transparent<P: Pixmap>(raster: &P) -> bool {
             .any(|alpha| (1..P::Sample::MOST.get()).contains(&(*alpha).into()))
 }
 
-/// Whether there are more colours than a GIF has, what is clear being one of them.
-pub(crate) fn is_colourful<P: Pixmap>(raster: &P) -> bool {
+/// What is clear, as [`in_a_gif`] numbers it. No colour has this number: three samples of 16 bits are less.
+const CLEAR: u64 = u64::MAX;
+
+/// The colour that a GIF has of a pixel, as one number. What is less than half opaque is clear, whatever its colour: paranoid-togif
+/// has it so.
+fn in_a_gif<S: Sample>(pixel: &[S], has_alpha: bool) -> u64 {
+    let colour = match pixel {
+        [_, .., alpha] if has_alpha && (*alpha).into() < alpha.rest() => return CLEAR,
+        [colour @ .., _] if has_alpha => colour,
+        colour => colour,
+    };
+    colour.iter().fold(0, |all, own| all << u16::BITS | u64::from((*own).into()))
+}
+
+/// Whether two pictures of one kind are the same in a GIF, where all that is clear is alike.
+pub(crate) fn is_same_in_a_gif<P: Pixmap>(own: &P, other: &P) -> bool {
+    let has_alpha = own.channels().alpha();
+    own.samples() == other.samples()
+        || own
+            .pixels()
+            .zip(other.pixels())
+            .all(|(own, other)| in_a_gif(own, has_alpha) == in_a_gif(other, has_alpha))
+}
+
+/// Whether there are more colours than a picture of a GIF has, what is clear being one of them. Of a picture that comes after another,
+/// only what is new counts: the rest is clear there.
+pub(crate) fn is_colourful<P: Pixmap>(raster: &P, before: Option<&P>) -> bool {
     /// A GIF's colours.
     const MOST: usize = 256;
-    let has_alpha = raster.channels().alpha();
-    let mut colours: BTreeSet<&[P::Sample]> = BTreeSet::new();
-    let mut last: &[P::Sample] = &[];
-    for pixel in raster.pixels() {
+    fn colours<P: Pixmap>(own: &P) -> impl Iterator<Item = u64> + '_ {
+        let has_alpha = own.channels().alpha();
+        own.pixels().map(move |pixel| in_a_gif(pixel, has_alpha))
+    }
+    // Where something becomes clear, all is cleared and drawn anew.
+    let is_cleared = |before: &&P| {
+        colours(raster).zip(colours(*before)).any(|(own, old)| own == CLEAR && old != CLEAR)
+    };
+    let before = before.filter(|before| !is_cleared(before));
+    let mut old = before.map(colours);
+    // (A `HashSet` would ask the system for random numbers, which the confined child may not do.)
+    let mut all = BTreeSet::new();
+    let mut last = None;
+    for own in colours(raster) {
+        let old = old.as_mut().and_then(Iterator::next);
+        let own = if old == Some(own) { CLEAR } else { own };
         // Most pixels are as the one before.
-        if pixel == last {
+        if last == Some(own) {
             continue;
         }
-        last = pixel;
-        let colour = match pixel {
-            // Less than half opaque is clear, whatever its colour: paranoid-togif has it so.
-            [_, .., alpha] if has_alpha && (*alpha).into() < alpha.rest() => &[],
-            [colour @ .., _] if has_alpha => colour,
-            colour => colour,
-        };
-        colours.insert(colour);
-        if colours.len() > MOST {
+        last = Some(own);
+        all.insert(own);
+        if all.len() > MOST {
             return true;
         }
     }
@@ -490,10 +534,10 @@ mod tests {
     fn colours_are_counted_as_a_gif_has_them() {
         let all: Vec<u8> = (0..=255).flat_map(|grey| [grey, 0, 0, 255]).collect();
         let more = |pixel: [u8; 4]| raster(257, 1, Channels::RGBA, &[&all[..], &pixel].concat());
-        assert!(!is_colourful(&more([9, 0, 0, 128])));
-        assert!(is_colourful(&more([9, 0, 1, 128])));
+        assert!(!is_colourful(&more([9, 0, 0, 128]), None));
+        assert!(is_colourful(&more([9, 0, 1, 128]), None));
         // What is clear takes a place, once.
-        assert!(is_colourful(&more([9, 0, 0, 127])));
+        assert!(is_colourful(&more([9, 0, 0, 127]), None));
         assert!(!is_half_transparent(&more([1, 2, 3, 0])));
         assert!(is_half_transparent(&more([1, 2, 3, 254])));
     }

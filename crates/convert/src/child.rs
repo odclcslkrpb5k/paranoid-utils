@@ -8,16 +8,20 @@ use std::process::ExitCode;
 
 use para_confine::confine;
 use para_json::{Object, Value};
+use paranoid_pixels::{Channels, Raster};
 
+use crate::animate::{Fit, Form, Gif, Png, Timing};
 use crate::colours::settled;
-use crate::decode::decode;
-use crate::encode::encode;
+use crate::decode::{Limits, Lost, decode, film, lost};
+use crate::encode::{Encoded, encode};
 use crate::fault::{Code, Fault};
+use crate::film::Film;
 use crate::format::Format;
+use crate::layers::Time;
 use crate::notes::{Notes, Profile};
 use crate::options::{CHOICES, Settings};
 use crate::picture::{
-    Inks, Picture, Pixels, Pixmap, coloured, flattened, is_colourful, is_half_transparent,
+    Inks, Missing, Picture, Pixels, Pixmap, coloured, flattened, is_colourful, is_half_transparent,
     is_transparent, upright,
 };
 use crate::talk::Asked;
@@ -33,6 +37,8 @@ const WHITE: [u8; 3] = [u8::MAX; 3];
 pub(crate) struct Report {
     pub(crate) from: Option<Format>,
     pub(crate) size: Option<(u32, u32)>,
+    /// How many pictures the output has.
+    pub(crate) frames: Option<u32>,
     pub(crate) bytes_in: u64,
     pub(crate) bytes_out: u64,
     /// A code for each loss, and a sentence.
@@ -41,7 +47,7 @@ pub(crate) struct Report {
 }
 
 /// The codes of warnings. Each is a loss, or a thing the decoder could not do.
-pub(crate) const WARNINGS: [(&str, &str); 15] = [
+pub(crate) const WARNINGS: [(&str, &str); 17] = [
     ("alpha_flattened", "transparency was put on a colour"),
     ("alpha_reduced", "what was partly transparent is now opaque or clear"),
     ("colours_reduced", "there were more than 256 colours, and the nearest ones were mixed"),
@@ -64,6 +70,14 @@ pub(crate) const WARNINGS: [(&str, &str); 15] = [
     ),
     ("frames_dropped", "only one of the file's pictures was converted"),
     (
+        "cover_dropped",
+        "the file has another picture for programs that show no animations, which is not in the output",
+    ),
+    (
+        "timing_changed",
+        "the pictures come faster, slower or more often than the format can say: some were left out, or times were cut short",
+    ),
+    (
         "incomplete",
         "only what could be read of a damaged file, or within the limits, was converted",
     ),
@@ -75,8 +89,12 @@ pub(crate) const WARNINGS: [(&str, &str); 15] = [
 ];
 
 impl Report {
+    /// Warns once, however many pictures it is so of.
     pub(crate) fn warn(&mut self, code: &str, is_so: bool) {
-        if let Some((code, message)) = WARNINGS.iter().find(|(own, _)| is_so && *own == code) {
+        let is_told = || self.warnings.iter().any(|(own, _)| own == code);
+        if let Some((code, message)) = WARNINGS.iter().find(|(own, _)| is_so && *own == code)
+            && !is_told()
+        {
             self.warnings.push(((*code).to_owned(), (*message).to_owned()));
         }
     }
@@ -90,6 +108,7 @@ impl Report {
             .with("from", self.from.map(Format::name))
             .with("width", side(|(width, _)| width))
             .with("height", side(|(_, height)| height))
+            .with("frames", self.frames)
             .with("bytes_in", self.bytes_in)
             .with("bytes_out", self.bytes_out)
             .with("warnings", warnings.collect::<Vec<Value>>())
@@ -124,6 +143,7 @@ impl Report {
         Some(Self {
             from,
             size: side("width").zip(side("height")),
+            frames: side("frames"),
             bytes_in: number("bytes_in")?,
             bytes_out: number("bytes_out")?,
             warnings: warnings.collect::<Option<_>>()?,
@@ -137,8 +157,9 @@ const MEMORY: u64 = 1 << 30;
 /// Memory for each pixel allowed, in bytes: two pictures of RGBA at 8 bits while one is made from the
 /// other, and the same again for the 16-bit planes that video-like formats decode into.
 const MEMORY_A_PIXEL: u64 = 16;
-/// The same where a GIF is made, whose encoder holds four pictures of RGBA and one of its indices beside ours.
-const MEMORY_A_PIXEL_OF_GIF: u64 = 28;
+/// The same where a GIF is made. Its encoder holds four pictures of RGBA and one of its indices. Of an animation there are beside them
+/// what is seen, what is put back, the picture read, the same with its colours made, the one before and one left out.
+const MEMORY_A_PIXEL_OF_GIF: u64 = 44;
 /// The same where samples of 16 bits are kept: three pictures of RGBA at 8 bytes, as above, and the encoder's own.
 const MEMORY_A_PIXEL_DEEP: u64 = 40;
 /// Output beside the samples, in bytes: profiles and the like, which no sound file has more of.
@@ -147,11 +168,14 @@ const OUTPUT: u64 = 1 << 26;
 const OUTPUT_A_PIXEL: u64 = 8;
 /// Processor time, in seconds: several times what the work allowed to the decoders takes.
 const SECONDS: u64 = 300;
+/// The same where an animation can be written. All the pixels that `film::PICTURES` allows, of noise, took a GIF 840 seconds (2027-01-02).
+const SECONDS_OF_FILM: u64 = 1800;
 /// Time by the clock, in seconds: an hour, as the input may come slowly from a network.
 const LASTING: u32 = 3600;
 
 fn limits(settings: &Settings) -> para_confine::Limits {
     let pixels = settings.limits().pixels;
+    let may_be_film = settings.frame.is_none() && settings.to.is_some_and(Format::holds_films);
     let a_pixel = match settings.to {
         Some(Format::Gif) => MEMORY_A_PIXEL_OF_GIF,
         Some(to) if to.holds_depth() => MEMORY_A_PIXEL_DEEP,
@@ -160,7 +184,7 @@ fn limits(settings: &Settings) -> para_confine::Limits {
     para_confine::Limits {
         memory: pixels.saturating_mul(a_pixel).saturating_add(MEMORY),
         output: pixels.saturating_mul(OUTPUT_A_PIXEL).saturating_add(OUTPUT),
-        seconds: SECONDS,
+        seconds: if may_be_film { SECONDS_OF_FILM } else { SECONDS },
         lasting: LASTING,
     }
 }
@@ -216,8 +240,8 @@ fn convert(
     report: &mut Report,
 ) -> Result<(), Fault> {
     let data = input(settings)?;
-    let (pixels, notes, to) = converted(data, settings, is_named_tga, fonts, report)?;
-    let encoded = encode(&pixels, to, &notes, settings)?;
+    let (made, to) = converted(data, settings, is_named_tga, fonts, report)?;
+    let encoded = made.encoded(to, settings)?;
     if settings.dry_run != Some(true) {
         let mut out = io::stdout().lock();
         out.write_all(encoded.head.as_bytes())
@@ -229,14 +253,31 @@ fn convert(
     Ok(())
 }
 
-/// The picture of a file as it is to be written, what goes along with it, and the format to write.
+/// What a file was made into.
+pub(crate) enum Made {
+    /// One picture as it is to be written, and what goes along with it.
+    Still(Pixels, Box<Notes>),
+    /// An animation, written already: to hold all its pictures could take any memory.
+    Film(Vec<u8>),
+}
+
+impl Made {
+    pub(crate) fn encoded(&self, to: Format, settings: &Settings) -> Result<Encoded<'_>, Fault> {
+        match self {
+            Self::Still(pixels, notes) => encode(pixels, to, notes, settings),
+            Self::Film(file) => Ok(Encoded { head: String::new(), body: file.into() }),
+        }
+    }
+}
+
+/// What a file is made into, and the format to write.
 pub(crate) fn converted(
     data: Vec<u8>,
     settings: &Settings,
     is_named_tga: bool,
     fonts: &Asked,
     report: &mut Report,
-) -> Result<(Pixels, Notes, Format), Fault> {
+) -> Result<(Made, Format), Fault> {
     report.bytes_in = u64::try_from(data.len()).unwrap_or(u64::MAX);
     let to = settings.to.ok_or_else(|| Fault::new(Code::Format, "no format to write"))?;
     // TGA has no mark of its own: a file is one by its name, if it is nothing else by what it holds.
@@ -249,11 +290,256 @@ pub(crate) fn converted(
         )
     })?;
     report.from = Some(format);
-    let picture = decode(&data, format, settings.frame, settings.limits(), fonts)?;
-    drop(data);
-    check(settings, &picture)?;
-    report.warn("frames_dropped", picture.count > 1 && settings.frame.is_none());
-    report.warn("incomplete", picture.missing.is_damaged || picture.missing.is_limited);
+    let job = Job { settings, to };
+    let (film, lost) = if settings.frame.is_none() && to.holds_films() {
+        job.film(&data, format, report)?
+    } else {
+        (None, Lost::Nothing)
+    };
+    let made = match film {
+        Some(made) => made,
+        None => job.still(data, format, lost, fonts, report)?,
+    };
+    if let (true, Some((_, message))) = (settings.strict == Some(true), report.warnings.first()) {
+        return Err(Fault::new(Code::Loss, message.as_str()));
+    }
+    Ok((made, to))
+}
+
+/// What is wanted of a file.
+#[derive(Clone, Copy)]
+struct Job<'a> {
+    settings: &'a Settings,
+    to: Format,
+}
+
+/// What is known of all pictures of a file, and how each is to be treated.
+struct Known {
+    notes: Notes,
+    orientation: u8,
+    is_made_srgb: bool,
+    /// EXIF that is there and makes no sense.
+    is_exif_odd: bool,
+    tells_notes: bool,
+}
+
+impl Job<'_> {
+    /// One picture, and what became of an animation that the file should have.
+    fn still(
+        self,
+        data: Vec<u8>,
+        format: Format,
+        lost: Lost,
+        fonts: &Asked,
+        report: &mut Report,
+    ) -> Result<Made, Fault> {
+        let settings = self.settings;
+        let picture = decode(&data, format, settings.frame, settings.limits(), fonts)?;
+        drop(data);
+        let is_damaged = picture.missing.is_damaged || lost == Lost::Film;
+        check(settings, Missing { is_damaged, ..picture.missing })?;
+        report.warn("frames_dropped", picture.count > 1 && settings.frame.is_none());
+        let is_cut = is_damaged || lost == Lost::Perhaps;
+        report.warn("incomplete", is_cut || picture.missing.is_limited);
+        let (pixels, known) = known(picture, report);
+        let mut notes = known.notes.clone();
+        let (pixels, is_unread) = self.dressed(pixels, &known, &mut notes, report)?;
+        if let (Format::Gif, Pixels::Eight(own)) = (self.to, &pixels) {
+            report.warn("colours_reduced", is_colourful(own, None));
+        }
+        let notes = self.fitted(notes, &known, pixels.channels(), is_unread, report);
+        report.size = Some((pixels.size().width(), pixels.size().height()));
+        report.frames = Some(1);
+        Ok(Made::Still(pixels, Box::new(notes)))
+    }
+
+    /// All pictures of an animation, if the file is one that can be written; else what is known of one that is lost.
+    fn film(
+        self,
+        data: &[u8],
+        format: Format,
+        report: &mut Report,
+    ) -> Result<(Option<Made>, Lost), Fault> {
+        let mut form = Form::Few;
+        let before = report.clone();
+        loop {
+            let limits = self.settings.limits();
+            // The pictures of an animation come with 8 bits a sample.
+            let limits = Limits { is_deep: false, ..limits };
+            let Some((about, film)) = film(data, format, limits)? else {
+                // A file of which not even that can be told is told of as the still one that it may be.
+                return Ok((None, lost(data, format, limits).unwrap_or(Lost::Nothing)));
+            };
+            match self.filmed(about, film, form, report)? {
+                Filmed::Whole(bytes) => return Ok((Some(Made::Film(bytes)), Lost::Nothing)),
+                Filmed::Needs(needed) => form = needed,
+                Filmed::Uneven => {
+                    *report = before;
+                    return Ok((None, Lost::Nothing));
+                }
+            }
+        }
+    }
+
+    /// The file made of an animation, if it can be made so.
+    fn filmed(
+        self,
+        about: Picture,
+        mut film: Film<'_>,
+        form: Form,
+        report: &mut Report,
+    ) -> Result<Filmed, Fault> {
+        report.warn("cover_dropped", film.has_cover);
+        let (first, known) = known(about, report);
+        drop(first);
+        let mut writer = None;
+        while let Some(shown) = film.next()? {
+            let mut notes = known.notes.clone();
+            let (pixels, is_unread) =
+                self.dressed(shown.raster.into(), &known, &mut notes, report)?;
+            let Pixels::Eight(raster) = pixels else {
+                return Err(Fault::new(Code::ConverterCrashed, "a fault of ours: 16 bits"));
+            };
+            let to = if let Some(own) = &mut writer {
+                own
+            } else {
+                let channels = raster.channels();
+                let notes = self.fitted(notes, &known, channels, is_unread, report);
+                report.size = Some((raster.size().width(), raster.size().height()));
+                writer.insert(if self.to == Format::Gif {
+                    Writer::Gif(Box::new(Gif::new(&raster, film.plays)?))
+                } else {
+                    Writer::Png(Box::new(Png::new(form, channels, notes, film.plays)))
+                })
+            };
+            match to.picture(raster, shown.time)? {
+                Fit::Written(timing) => report.warn("timing_changed", timing == Timing::Changed),
+                Fit::Needs(form) => return Ok(Filmed::Needs(form)),
+            }
+        }
+        if film.is_uneven {
+            return Ok(Filmed::Uneven);
+        }
+        check(self.settings, film.missing)?;
+        let missing = film.missing;
+        report.warn("incomplete", missing.is_damaged || missing.is_limited || film.is_cut);
+        report.warn("left_out", missing.is_left_out);
+        let nothing = || Fault::new(Code::Corrupt, "the file has no pictures");
+        let bytes = match writer.ok_or_else(nothing)? {
+            Writer::Gif(own) => {
+                let (bytes, number, is_colourful, timing) = own.finish()?;
+                report.warn("timing_changed", timing == Timing::Changed);
+                report.warn("colours_reduced", is_colourful);
+                report.frames = Some(number);
+                bytes
+            }
+            Writer::Png(own) => {
+                report.frames = Some(own.number);
+                own.finish()?
+            }
+        };
+        Ok(Filmed::Whole(bytes))
+    }
+
+    /// The pixels with the colours that are to be written, upright and of a kind that the format has. `notes` are then what goes with
+    /// them. And whether what is said of the colours could not be used.
+    fn dressed(
+        self,
+        pixels: Pixels,
+        known: &Known,
+        notes: &mut Notes,
+        report: &mut Report,
+    ) -> Result<(Pixels, bool), Fault> {
+        let (settings, to, is_made_srgb) = (self.settings, self.to, known.is_made_srgb);
+        // The colours first of all, as what is put behind them is a colour of sRGB.
+        Ok(match pixels {
+            Pixels::Eight(own) => {
+                let (own, is_unread) = settled(own, is_made_srgb, notes, settings, to, report)?;
+                (self.prepared(own, known.orientation, notes, report)?.into(), is_unread)
+            }
+            Pixels::Sixteen(own) => {
+                let (own, is_unread) = settled(own, is_made_srgb, notes, settings, to, report)?;
+                (self.prepared(own, known.orientation, notes, report)?.into(), is_unread)
+            }
+        })
+    }
+
+    /// The pixels upright and of a kind that the format has.
+    fn prepared<P: Pixmap>(
+        self,
+        raster: P,
+        orientation: u8,
+        notes: &Notes,
+        report: &mut Report,
+    ) -> Result<P, Fault> {
+        let to = self.to;
+        report.warn("alpha_flattened", !to.holds_alpha() && is_transparent(&raster));
+        report.warn("alpha_reduced", to == Format::Gif && is_half_transparent(&raster));
+        let mut raster = upright(raster, orientation)?;
+        if !to.holds_alpha() {
+            raster = flattened(raster, self.settings.background.unwrap_or(WHITE))?;
+        }
+        let holds_profile = matches!(to, Format::Png | Format::Jpeg);
+        if holds_profile && notes.profile() == Some(Profile::Rgb) {
+            coloured(raster)
+        } else {
+            Ok(raster)
+        }
+    }
+
+    /// What of `notes` the format can hold. What it cannot is told of.
+    fn fitted(
+        self,
+        notes: Notes,
+        known: &Known,
+        channels: Channels,
+        is_unread: bool,
+        report: &mut Report,
+    ) -> Notes {
+        let to = self.to;
+        let is_stripped = self.settings.strip == Some(true);
+        let (has_icc, has_exif, has_xmp) =
+            (notes.icc.is_some(), notes.exif.is_some(), notes.xmp.is_some());
+        let (is_other, cicp) = (notes.is_other_than_srgb(), notes.cicp);
+        let notes = notes.fitted(to, channels, is_stripped);
+        let is_told_otherwise = is_other && (to != Format::Png || notes.cicp != cicp);
+        let is_dropped = (has_icc && notes.icc.is_none()) || is_told_otherwise;
+        report.warn("profile_dropped", is_dropped);
+        report.warn("profile_unread", is_unread && self.settings.srgb == Some(true) && !is_dropped);
+        let is_exif_lost = known.is_exif_odd || (has_exif && notes.exif.is_none());
+        report.warn("exif_dropped", !is_stripped && is_exif_lost);
+        report.warn("xmp_dropped", !is_stripped && has_xmp && notes.xmp.is_none());
+        report.warn("notes_unknown", !is_stripped && !known.tells_notes);
+        notes
+    }
+}
+
+/// What became of an animation.
+enum Filmed {
+    Whole(Vec<u8>),
+    /// Its pictures need this form.
+    Needs(Form),
+    /// Its pictures are of more than one size or kind.
+    Uneven,
+}
+
+/// What writes an animation.
+enum Writer {
+    Gif(Box<Gif>),
+    Png(Box<Png>),
+}
+
+impl Writer {
+    fn picture(&mut self, raster: Raster, time: Time) -> Result<Fit, Fault> {
+        match self {
+            Self::Gif(own) => own.picture(raster, time).map(Fit::Written),
+            Self::Png(own) => own.picture(raster, time),
+        }
+    }
+}
+
+/// A picture's pixels, and what is known of it. What was lost already is told of.
+fn known(picture: Picture, report: &mut Report) -> (Pixels, Known) {
     report.warn("font_substituted", picture.is_font_other);
     report.warn("left_out", picture.missing.is_left_out);
     report.warn("depth_reduced", picture.is_deeper);
@@ -273,60 +559,9 @@ pub(crate) fn converted(
         // Its sides change places.
         notes.density = notes.density.map(|(across, down)| (down, across));
     }
-    let is_made_srgb = picture.is_made_srgb;
-    // The colours first of all, as what is put behind them is a colour of sRGB.
-    let (pixels, is_unread): (Pixels, _) = match picture.pixels {
-        Pixels::Eight(own) => {
-            let (own, is_unread) = settled(own, is_made_srgb, &mut notes, settings, to, report)?;
-            (prepared(own, settings, to, picture.orientation, &notes, report)?.into(), is_unread)
-        }
-        Pixels::Sixteen(own) => {
-            let (own, is_unread) = settled(own, is_made_srgb, &mut notes, settings, to, report)?;
-            (prepared(own, settings, to, picture.orientation, &notes, report)?.into(), is_unread)
-        }
-    };
-    let is_stripped = settings.strip == Some(true);
-    let (has_icc, has_exif, has_xmp) =
-        (notes.icc.is_some(), notes.exif.is_some(), notes.xmp.is_some());
-    let (is_other, cicp) = (notes.is_other_than_srgb(), notes.cicp);
-    let notes = notes.fitted(to, pixels.channels(), is_stripped);
-    let is_told_otherwise = is_other && (to != Format::Png || notes.cicp != cicp);
-    let is_dropped = (has_icc && notes.icc.is_none()) || is_told_otherwise;
-    report.warn("profile_dropped", is_dropped);
-    report.warn("profile_unread", is_unread && settings.srgb == Some(true) && !is_dropped);
-    report
-        .warn("exif_dropped", !is_stripped && (is_exif_odd || (has_exif && notes.exif.is_none())));
-    report.warn("xmp_dropped", !is_stripped && has_xmp && notes.xmp.is_none());
-    report.warn("notes_unknown", !is_stripped && !picture.tells_notes);
-    if let (true, Some((_, message))) = (settings.strict == Some(true), report.warnings.first()) {
-        return Err(Fault::new(Code::Loss, message.as_str()));
-    }
-    report.size = Some((pixels.size().width(), pixels.size().height()));
-    Ok((pixels, notes, to))
-}
-
-/// The pixels as they are to be written, upright and of a kind that the format has.
-fn prepared<P: Pixmap>(
-    raster: P,
-    settings: &Settings,
-    to: Format,
-    orientation: u8,
-    notes: &Notes,
-    report: &mut Report,
-) -> Result<P, Fault> {
-    report.warn("alpha_flattened", !to.holds_alpha() && is_transparent(&raster));
-    report.warn("alpha_reduced", to == Format::Gif && is_half_transparent(&raster));
-    let mut raster = upright(raster, orientation)?;
-    if !to.holds_alpha() {
-        raster = flattened(raster, settings.background.unwrap_or(WHITE))?;
-    }
-    report.warn("colours_reduced", to == Format::Gif && is_colourful(&raster));
-    let holds_profile = matches!(to, Format::Png | Format::Jpeg);
-    if holds_profile && notes.profile() == Some(Profile::Rgb) {
-        coloured(raster)
-    } else {
-        Ok(raster)
-    }
+    let (orientation, is_made_srgb) = (picture.orientation, picture.is_made_srgb);
+    let tells_notes = picture.tells_notes;
+    (picture.pixels, Known { notes, orientation, is_made_srgb, is_exif_odd, tells_notes })
 }
 
 /// All of standard input, up to what memory there is for it.
@@ -358,15 +593,15 @@ fn input(settings: &Settings) -> Result<Vec<u8>, Fault> {
 }
 
 /// Refuses what is missing unless it was allowed.
-fn check(settings: &Settings, picture: &Picture) -> Result<(), Fault> {
+fn check(settings: &Settings, missing: Missing) -> Result<(), Fault> {
     if settings.allow_damaged == Some(true) {
         return Ok(());
     }
-    if picture.missing.is_damaged {
+    if missing.is_damaged {
         let message = "the file is damaged; --allow-damaged converts what can be read of it";
         return Err(Fault::new(Code::Damaged, message));
     }
-    if picture.missing.is_limited {
+    if missing.is_limited {
         let message = "some of the picture is over the limits; --allow-damaged converts the rest";
         return Err(Fault::new(Code::TooLarge, message));
     }
@@ -384,6 +619,7 @@ mod tests {
         let mut report = Report {
             from: Some(Format::Heic),
             size: Some((1, u32::MAX)),
+            frames: Some(7),
             bytes_in: u64::MAX,
             bytes_out: 0,
             ..Report::default()

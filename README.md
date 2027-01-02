@@ -10,7 +10,7 @@ In this order, they aim to be **bulletproof** (a corrupt or malicious file is ha
 
 | Name | What it does | State |
 | --- | --- | --- |
-| `para-convert` | converts media files from one format to another, from arguments or a JSON request | reads 20 kinds of pictures; writes PNG, JPEG, GIF, PNM and PAM: [plan](docs/para-convert.md) |
+| `para-convert` | converts media files from one format to another, from arguments or a JSON request | reads 20 kinds of pictures; writes PNG, JPEG, GIF, PNM and PAM, animations too where the format has them: [plan](docs/para-convert.md) |
 
 ## Install
 
