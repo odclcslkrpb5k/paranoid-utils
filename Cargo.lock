@@ -74,6 +74,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "para-calc"
+version = "0.1.0"
+dependencies = [
+ "para-number",
+ "proptest",
+]
+
+[[package]]
 name = "para-color"
 version = "0.1.0"
 dependencies = [
@@ -122,6 +130,13 @@ dependencies = [
 
 [[package]]
 name = "para-json"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "para-number"
 version = "0.1.0"
 dependencies = [
  "proptest",

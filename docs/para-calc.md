@@ -1,6 +1,6 @@
 # para-calc: plan
 
-Status: **proposed, 2027-01-02.** Nothing is built before the owner has reviewed it. §7 has the questions.
+Status: **approved by the owner, 2027-01-02,** with the four proposals of §7. Being built: §6 says how far.
 
 A calculator in a window, without buttons: one line to type into, and the history above it.
 
@@ -27,7 +27,7 @@ A calculator in a window, without buttons: one line to type into, and the histor
   Enter: half a formula is no mistake.
 - **Enter** puts input and answer into the history and empties the line. If it is an error, the line stays as it is, the
   reason appears below it, and the place is selected.
-- **Double-clicking** an input or an answer in the history copies that text into the line (question 1).
+- **Double-clicking** an input or an answer in the history copies that text into the line at the cursor, in place of what is selected there.
 - **Up and Down** in the line go through earlier inputs. A right click on a row copies either text to the clipboard,
   removes the row or clears the history.
 - It follows the desktop's font, and looks like the other programs on paranoid-ui.
@@ -77,8 +77,7 @@ Ordinary programs calculate with 64-bit floating point, where `0.1 + 0.2` is 0.3
 ## 5. What it stands on
 
 - **paranoid-ui**, at one commit, for window, line and clipboard. Its `List` knows rows only, so the history is a small view
-  of our own. Inserting at the cursor is not possible from outside its `Entry` today: a request to paranoid-ui if
-  question 1 is answered that way.
+  of our own. Inserting at the cursor is not possible from outside its `Entry` today: asked of paranoid-ui.
 - **The first packages from outside the family in a program of this repository**, all through paranoid-ui: `x11rb`,
   `x11rb-protocol`, `rustix`, `linux-raw-sys`, `bitflags`, `gethostname`, `unicode-segmentation` and `unicode-linebreak`. To write
   them again here would be a second toolkit. `docs/dependencies.md` will name each, with the exact list from the lockfile.
@@ -95,7 +94,9 @@ Ordinary programs calculate with 64-bit floating point, where `0.1 + 0.2` is 0.3
 
 An independent review, then CI, then `main`, as before.
 
-## 7. Questions to the owner
+## 7. Settled by the owner, 2027-01-02
+
+Each as proposed.
 
 1. **Double-click: insert at the cursor, or replace the line?** Proposed: insert, so that old answers can be put together in a
    new formula. In an empty line both are the same.

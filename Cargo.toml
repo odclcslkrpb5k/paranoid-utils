@@ -13,6 +13,8 @@ publish = false
 [workspace.dependencies]
 para-confine = { path = "crates/confine" }
 para-color = { path = "crates/color" }
+para-number = { path = "crates/number" }
+para-calc = { path = "crates/calc" }
 para-json = { path = "crates/json" }
 # The family's decoders and encoders of pictures, all at one commit.
 paranoid-avif = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "6f7f988dce2baaa9c94d6ef94fac5b486a2f687a" }
@@ -91,6 +93,10 @@ print_stderr = "deny"
 [profile.dev.package."*"]
 # Decoders that are not optimised take most of the tests' time.
 opt-level = 1
+
+[profile.dev.package.para-number]
+# Arithmetic on long numbers, likewise.
+opt-level = 2
 
 [profile.release]
 # One unit, seen whole: the decoders are where the time goes.
