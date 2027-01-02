@@ -127,11 +127,12 @@ plant_failed_read_is_the_end() { sed -i 's/^            .map_err(|error| Fault::
 plant_grid_forgets_a_direction() { sed -i 's/^            at = at.saturating_add(stride);/            at = at.saturating_add(stride \/ 2);/' crates/color/src/table.rs; }
 plant_black_not_lowered() { sed -i 's/^        let \[\[a, b, c\], \[x, y, z\]\] = \[D50, self.black\];/        let [[a, b, c], [x, y, z]] = [D50, self.black.map(|own| own * 0.5)];/' crates/color/src/profile.rs; }
 plant_old_lab_taken_for_new() { sed -i 's/Meaning::OldLab => lab(65_535.0 \/ 65_280.0),/Meaning::OldLab => lab(65_535.0 \/ 65_536.0),/' crates/color/src/table.rs; }
-plant_profile_goes_nowhere() { sed -i 's/^    if is_told \&\& !is_wished {/    if is_told || !is_wished {/' crates/convert/src/colours.rs; }
+plant_profile_goes_nowhere() { sed -i 's/_ if to == Format::Png \&\& !is_wished => {/_ if to == Format::Png || !is_wished => {/' crates/convert/src/colours.rs; }
 plant_srgb_made_again() { sed -i 's/^    if is_srgb {/    if is_srgb \&\& is_wished {/' crates/convert/src/colours.rs; }
 plant_clipping_not_told() { sed -i 's/report.warn("gamut_reduced", is_clipped);/report.warn("gamut_reduced", is_clipped \&\& is_wished);/' crates/convert/src/colours.rs; }
 plant_inks_by_rule_always() { sed -i 's/own.kind() == Kind::Inks)/own.kind() == Kind::Grey)/' crates/convert/src/colours.rs; }
 plant_best_black_for_screens() { sed -i 's/Kind::Rgb => data.has(&SCREEN)?,/Kind::Rgb => data.has(\&SCREEN)? \&\& !is_newer,/' crates/color/src/profile.rs; }
-plant_losing_profile_goes_along() { sed -i 's/(notes.icc, notes.srgb, notes.gamma, notes.chromaticities) = (None, None, None, None);/(notes.srgb, notes.gamma, notes.chromaticities) = (None, None, None);/' crates/convert/src/colours.rs; }
-plant_adobes_sign_not_seen() { sed -i 's/Some(b"R03")/Some(b"R98")/' crates/convert/src/notes.rs; }
+plant_losing_profile_goes_along() { sed -i 's/^        if let Some(profile) = notes.cicp.and_then(by_numbers) {/    if let Some(profile) = None/; s/^        Word::Srgb => {$/        Word::Srgb if to == Format::Jpeg => return Ok((raster, false)),\n&/' crates/convert/src/colours.rs; }
+plant_adobes_sign_not_seen() { sed -i 's/== b"R03")/== b"R98")/' crates/convert/src/notes.rs; }
 plant_unseen_colours_told() { sed -i 's/^        self.is_clipped = is_clipped;/        self.is_clipped |= is_clipped;/' crates/color/src/srgb.rs; }
+plant_made_srgb_forgotten() { sed -i 's/^                is_made_srgb: true,/                is_made_srgb: false,/' crates/convert/src/decode.rs; }

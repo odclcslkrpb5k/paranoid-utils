@@ -273,10 +273,17 @@ pub(crate) fn converted(
         // Its sides change places.
         notes.density = notes.density.map(|(across, down)| (down, across));
     }
-    let turn = picture.orientation;
-    let pixels: Pixels = match picture.pixels {
-        Pixels::Eight(own) => prepared(own, settings, to, turn, &mut notes, report)?.into(),
-        Pixels::Sixteen(own) => prepared(own, settings, to, turn, &mut notes, report)?.into(),
+    let is_made_srgb = picture.is_made_srgb;
+    // The colours first of all, as what is put behind them is a colour of sRGB.
+    let (pixels, is_unread): (Pixels, _) = match picture.pixels {
+        Pixels::Eight(own) => {
+            let (own, is_unread) = settled(own, is_made_srgb, &mut notes, settings, to, report)?;
+            (prepared(own, settings, to, picture.orientation, &notes, report)?.into(), is_unread)
+        }
+        Pixels::Sixteen(own) => {
+            let (own, is_unread) = settled(own, is_made_srgb, &mut notes, settings, to, report)?;
+            (prepared(own, settings, to, picture.orientation, &notes, report)?.into(), is_unread)
+        }
     };
     let is_stripped = settings.strip == Some(true);
     let (has_icc, has_exif, has_xmp) =
@@ -284,7 +291,9 @@ pub(crate) fn converted(
     let (is_other, cicp) = (notes.is_other_than_srgb(), notes.cicp);
     let notes = notes.fitted(to, pixels.channels(), is_stripped);
     let is_told_otherwise = is_other && (to != Format::Png || notes.cicp != cicp);
-    report.warn("profile_dropped", (has_icc && notes.icc.is_none()) || is_told_otherwise);
+    let is_dropped = (has_icc && notes.icc.is_none()) || is_told_otherwise;
+    report.warn("profile_dropped", is_dropped);
+    report.warn("profile_unread", is_unread && settings.srgb == Some(true) && !is_dropped);
     report
         .warn("exif_dropped", !is_stripped && (is_exif_odd || (has_exif && notes.exif.is_none())));
     report.warn("xmp_dropped", !is_stripped && has_xmp && notes.xmp.is_none());
@@ -302,13 +311,11 @@ fn prepared<P: Pixmap>(
     settings: &Settings,
     to: Format,
     orientation: u8,
-    notes: &mut Notes,
+    notes: &Notes,
     report: &mut Report,
 ) -> Result<P, Fault> {
     report.warn("alpha_flattened", !to.holds_alpha() && is_transparent(&raster));
     report.warn("alpha_reduced", to == Format::Gif && is_half_transparent(&raster));
-    // First of all, as what is put behind it is a colour of sRGB.
-    let raster = settled(raster, notes, settings, to, report)?;
     let mut raster = upright(raster, orientation)?;
     if !to.holds_alpha() {
         raster = flattened(raster, settings.background.unwrap_or(WHITE))?;

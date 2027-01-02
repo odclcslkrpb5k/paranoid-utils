@@ -520,6 +520,7 @@ macro_rules! film {
                     ..Notes::default()
                 },
                 is_turned: true,
+                is_made_srgb: true,
                 tells_notes,
                 ..Picture::new(image.raster)
             })

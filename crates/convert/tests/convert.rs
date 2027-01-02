@@ -478,6 +478,12 @@ fn every_format_is_known_by_what_it_holds() {
         let (width, height) = size;
         let wanted = format!(r#""from":"{from}","width":{width},"height":{height},"#);
         assert!(text.contains(&wanted), "{name}: {text}");
+        // The decoders of these make the colours sRGB's, and the PNG says so.
+        if ["avif", "heic", "jxl"].contains(&from) {
+            let png = folder.read("b.png");
+            let info = paranoid_png::probe(&png, paranoid_png::Limits::default()).unwrap();
+            assert_eq!(info.srgb, Some(0), "{name}");
+        }
     }
 }
 
@@ -1277,17 +1283,95 @@ fn the_strongest_word_for_colours_counts() {
     assert_eq!((info.cicp, info.icc, info.srgb), (None, None, Some(0)));
 }
 
+/// EXIF of a camera set to Adobe RGB: a directory with the place of another, which has the place of a third, which has the sign.
+const ADOBE_BY_EXIF: &[u8] = b"II*\0\x08\0\0\0\x01\0\x69\x87\x04\0\x01\0\0\0\x1a\0\0\0\0\0\0\0\
+    \x01\0\x05\xa0\x04\0\x01\0\0\0\x2c\0\0\0\0\0\0\0\
+    \x01\0\x01\0\x02\0\x04\0\0\0R03\0\0\0\0\0";
+
+/// Whatever is said of a picture's colours, in whatever contradiction, they look the same by every way: at once, and by a PNG or a
+/// JPEG, which say it in their own words.
+#[test]
+fn colours_are_the_same_by_every_way() {
+    use paranoid_topng::Facts;
+    let (srgb, p3, grey) =
+        (profile("sRGB-v2-micro.icc"), profile("DisplayP3-v4.icc"), profile("sGrey-v4.icc"));
+    let mut damaged = p3.clone();
+    damaged[36..40].copy_from_slice(b"odd!");
+    let old = (45_454, [31_269, 32_899, 63_999, 33_001, 30_000, 60_000, 15_000, 5_999]);
+    let adobe = (45_470, [31_270, 32_900, 64_000, 33_000, 21_000, 71_000, 15_000, 6_000]);
+    let said = |(gamma, colours)| Facts {
+        gamma: Some(gamma),
+        chromaticities: Some(colours),
+        ..Facts::default()
+    };
+    let weaker =
+        [Facts::default(), Facts { srgb: Some(0), ..Facts::default() }, said(old), said(adobe)];
+    let mut folder = Folder::new();
+    let mut names = Vec::new();
+    // sRGB, Display P3, and light brighter than white, which cannot be read.
+    for cicp in [None, Some([1, 13, 0, 1]), Some([12, 13, 0, 1]), Some([9, 16, 0, 1])] {
+        for icc in [None, Some(&srgb), Some(&p3), Some(&grey), Some(&damaged)] {
+            for weaker in &weaker {
+                for exif in [None, Some(ADOBE_BY_EXIF)] {
+                    let facts = Facts { cicp, icc: icc.map(Vec::as_slice), exif, ..*weaker };
+                    let name = names.len().to_string();
+                    folder = folder.with(&name, &png(&[200, 100, 50].repeat(16), 3, &facts));
+                    names.push((
+                        name,
+                        format!(
+                            "{cicp:?} {:?} {:?} {}",
+                            icc.map(Vec::len),
+                            weaker.gamma,
+                            exif.is_some()
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    let ways = [("png", ""), ("jpg", ""), ("png", r#","srgb":true"#), ("jpg", r#","srgb":true"#)];
+    let job =
+        |from: &str, to: &str, more: &str| format!(r#"{{"input":"{from}","output":"{to}"{more}}}"#);
+    let (mut first, mut second) = (Vec::new(), Vec::new());
+    for (name, _) in &names {
+        first.push(job(name, &format!("{name}.ppm"), ""));
+        for (number, (kind, more)) in ways.iter().enumerate() {
+            let quality = if *kind == "jpg" { r#","quality":100"# } else { "" };
+            let by = format!("{name}-{number}.{kind}");
+            first.push(job(name, &by, &format!("{more}{quality}")));
+            second.push(job(&by, &format!("{by}.ppm"), ""));
+        }
+    }
+    for jobs in [first, second] {
+        let (answer, _) = ask(&folder, &format!(r#"{{"jobs":[{}]}}"#, jobs.join(",")));
+        for (code, job) in codes(&answer).iter().zip(&jobs) {
+            assert!(code.starts_with("ok"), "{job}: {code}");
+            assert!(code.matches("profile_").count() <= 1, "one loss told twice: {job}: {code}");
+        }
+    }
+    let pixel = |name: &str| tail(&folder.read(name), 3).to_vec();
+    let mut all = std::collections::BTreeSet::new();
+    for (name, what) in &names {
+        let wanted = pixel(&format!("{name}.ppm"));
+        for (number, (kind, more)) in ways.iter().enumerate() {
+            let own = pixel(&format!("{name}-{number}.{kind}.ppm"));
+            // A JPEG is not exact, and a level of it may become two in other colours.
+            let most = if *kind == "jpg" { 4 } else { 1 };
+            let is_near =
+                own.iter().zip(&wanted).all(|(own, wanted)| own.abs_diff(*wanted) <= most);
+            assert!(is_near, "{what}: {own:?} by {kind} {more}, and {wanted:?} at once");
+        }
+        all.insert(wanted);
+    }
+    // As they are, by Display P3, and by Adobe RGB.
+    assert_eq!(all.len(), 3, "{all:?}");
+}
+
 #[test]
 fn a_cameras_word_for_adobes_colours_counts() {
     use paranoid_topng::Facts;
-    // A directory with the place of another, which has the place of a third, which has the sign.
-    let exif = [
-        &b"II*\0\x08\0\0\0\x01\0\x69\x87\x04\0\x01\0\0\0\x1a\0\0\0\0\0\0\0"[..],
-        b"\x01\0\x05\xa0\x04\0\x01\0\0\0\x2c\0\0\0\0\0\0\0",
-        b"\x01\0\x01\0\x02\0\x04\0\0\0R03\0\0\0\0\0",
-    ]
-    .concat();
-    let facts = Facts { exif: Some(&exif), ..Facts::default() };
+    let exif = ADOBE_BY_EXIF;
+    let facts = Facts { exif: Some(exif), ..Facts::default() };
     let folder = Folder::new().with("a.png", &png(&VIVID.0, 3, &facts));
     let jobs = r#"{"jobs":[{"input":"a.png","output":"a.pam","strip":true},{"input":"a.png","output":"b.png"},
         {"input":"a.png","output":"c.png","srgb":true}]}"#;
@@ -1298,7 +1382,7 @@ fn a_cameras_word_for_adobes_colours_counts() {
         paranoid_png::probe(&folder.read(name), paranoid_png::Limits::default()).unwrap()
     };
     // What only EXIF said, a PNG says so that every program knows it.
-    assert_eq!((probe("b.png").gamma, probe("b.png").exif), (Some(45_470), Some(exif.clone())));
+    assert_eq!((probe("b.png").gamma, probe("b.png").exif), (Some(45_470), Some(exif.to_vec())));
     let made = probe("c.png");
     assert_eq!((made.gamma, made.srgb), (None, Some(0)));
     assert!(made.exif.unwrap().windows(3).any(|own| own == b"R98"));

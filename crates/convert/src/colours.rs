@@ -10,42 +10,60 @@ use crate::notes::Notes;
 use crate::options::Settings;
 use crate::picture::{Inks, Pixmap, Sample, coloured, each, no_memory, with_alpha, without_inks};
 
-/// What is said of a picture's colours is damaged, or cannot be read yet.
-#[derive(Debug)]
-struct Unread;
+/// The word that counts of all that is said of a picture's colours: the strongest that can be used (PNG, third edition, 4.3).
+enum Word {
+    /// By numbers, or by a gamma and colours, as a PNG says it, or by EXIF.
+    Told(Profile),
+    /// By the file's profile.
+    Profile(Profile),
+    /// That they are sRGB's.
+    Srgb,
+    /// Something is said, and none of it can be used.
+    Unread,
+    /// Nothing is said, which is taken for sRGB.
+    Nothing,
+}
 
-/// What is said of a picture's colours, by the strongest word that can be read (PNG, third edition, 4.3): cICP, then a profile, then
-/// sRGB, then a gamma and colours, and then EXIF. `None` if they are sRGB's, or if nothing is said, which is taken for the same.
-/// What a stronger word goes against is taken away, so that it does not go along.
-fn said_by(notes: &mut Notes) -> Result<Option<Profile>, Unread> {
-    /// Adobe RGB (1998), as a PNG says it: to the power of 563/256, and white, red, green and blue.
-    const ADOBE: (u32, [u32; 8]) =
-        (45_470, [31_270, 32_900, 64_000, 33_000, 21_000, 71_000, 15_000, 6_000]);
-    let by_cicp = notes.cicp.and_then(by_numbers);
-    if by_cicp.is_some() {
-        (notes.icc, notes.srgb, notes.gamma, notes.chromaticities) = (None, None, None, None);
-    } else if notes.cicp.is_some() && notes.icc.is_none() {
-        return Err(Unread);
+/// Which word counts: cICP, then a profile, then sRGB, then a gamma and colours, and then EXIF. Nothing is changed here.
+fn word(notes: &Notes, is_grey: bool, is_made_srgb: bool) -> Word {
+    if let Some(profile) = notes.cicp.and_then(by_numbers) {
+        return if notes.is_other_than_srgb() { Word::Told(profile) } else { Word::Srgb };
     }
-    if notes.is_adobe_by_exif() {
-        (notes.gamma, notes.chromaticities) = (Some(ADOBE.0), Some(ADOBE.1));
+    // A profile of greys says nothing of colours, and none here is of inks any more.
+    let fits = |own: &Profile| own.kind() == Kind::Rgb || (own.kind() == Kind::Grey && is_grey);
+    if let Some(profile) = notes.icc.as_ref().and_then(|own| Profile::read(own).ok()).filter(fits) {
+        return Word::Profile(profile);
     }
-    if let Some(icc) = &notes.icc {
-        return Profile::read(icc).map(Some).map_err(|_why| Unread);
+    if notes.srgb.is_some() || (is_made_srgb && notes.icc.is_none()) {
+        return Word::Srgb;
     }
-    if !notes.is_other_than_srgb() {
-        return Ok(None);
-    }
-    let by_gamma = || {
+    if notes.gamma.is_some() || notes.chromaticities.is_some() {
         // What is stored is light to the power of this, in 100,000ths.
         let transfer = match notes.gamma {
             Some(own) => Transfer::Power(100_000.0 / f64::from(own)),
             None => Transfer::Srgb,
         };
-        Profile::of_primaries(notes.chromaticities.map_or(PRIMARIES, by_chunk), transfer)
+        let primaries = notes.chromaticities.map_or(PRIMARIES, by_chunk);
+        return match Profile::of_primaries(primaries, transfer) {
+            _ if notes.is_nearly_srgb() => Word::Srgb,
+            Some(profile) => Word::Told(profile),
+            None => Word::Unread,
+        };
+    }
+    let adobe = || {
+        let power = Transfer::Power(100_000.0 / f64::from(ADOBE.0));
+        Profile::of_primaries(by_chunk(ADOBE.1), power)
     };
-    by_cicp.or_else(by_gamma).map(Some).ok_or(Unread)
+    match notes.is_adobe_by_exif().then(adobe).flatten() {
+        Some(profile) => Word::Told(profile),
+        None if notes.icc.is_some() || notes.cicp.is_some() => Word::Unread,
+        None => Word::Nothing,
+    }
 }
+
+/// Adobe RGB (1998), as a PNG says it: light to the power of 563/256, and white, red, green and blue.
+const ADOBE: (u32, [u32; 8]) =
+    (45_470, [31_270, 32_900, 64_000, 33_000, 21_000, 71_000, 15_000, 6_000]);
 
 /// A PNG's colours, in 100,000ths: of white, red, green and blue, where a profile has white last.
 fn by_chunk(own: [u32; 8]) -> [[f64; 2]; 4] {
@@ -135,42 +153,84 @@ pub(crate) fn inks_seen<P: Pixmap>(
     Ok((if let Some(alpha) = alpha { with_alpha(&raster, alpha)? } else { raster }, inks))
 }
 
-/// The picture with the colours that are to be written. They become sRGB's where that is wished for, and where the format cannot
-/// tell that they are others.
+/// The picture with the colours that are to be written, and whether what is said of them could not be used. They become sRGB's where
+/// that is wished for, and where the format cannot tell that they are others. `notes` are then what goes with them.
 pub(crate) fn settled<P: Pixmap>(
     raster: P,
+    is_made_srgb: bool,
     notes: &mut Notes,
     settings: &Settings,
     to: Format,
     report: &mut Report,
-) -> Result<P, Fault> {
+) -> Result<(P, bool), Fault> {
     let is_wished = settings.srgb == Some(true);
-    let profile = match said_by(notes) {
-        Ok(None) => return Ok(raster),
-        Ok(profile) => profile,
-        Err(Unread) => None,
-    };
-    // A profile of greys says nothing of colours, and none here is of inks any more.
     let is_grey = raster.channels().count() < 3;
-    let fits = |own: &Profile| own.kind() == Kind::Rgb || (own.kind() == Kind::Grey && is_grey);
-    let is_told = notes.is_told_in(to);
-    let Some(profile) = profile.filter(fits) else {
-        // Where it is not told either, that is the worse, and said elsewhere.
-        report.warn("profile_unread", is_wished && is_told);
-        return Ok(raster);
+    let word = word(notes, is_grey, is_made_srgb);
+    let profile = match word {
+        Word::Nothing => return Ok((raster, false)),
+        Word::Unread => return Ok((raster, true)),
+        // The decoder made them so, and the file's own words are gone: what goes along may tell another story.
+        Word::Srgb if is_made_srgb => {
+            notes.set_srgb();
+            return Ok((raster, false));
+        }
+        // A PNG tells all that is told here, and keeps every word for programs that know only some of them.
+        _ if to == Format::Png && !is_wished => {
+            if notes.is_adobe_by_exif() && matches!(word, Word::Told(_)) && notes.is_silent() {
+                // So that programs know it that do not read EXIF.
+                (notes.gamma, notes.chromaticities) = (Some(ADOBE.0), Some(ADOBE.1));
+            }
+            return Ok((raster, false));
+        }
+        Word::Profile(_) if to == Format::Jpeg && !is_wished && notes.has_short_profile() => {
+            // It was the word that counts, and the other goes nowhere.
+            notes.cicp = None;
+            return Ok((raster, false));
+        }
+        Word::Srgb => {
+            notes.set_srgb();
+            return Ok((raster, false));
+        }
+        Word::Told(profile) | Word::Profile(profile) => profile,
     };
-    if is_told && !is_wished {
-        return Ok(raster);
-    }
     let is_srgb = Converter::is_srgb(&profile).map_err(|error| match error {
         Error::OutOfMemory | Error::Damaged | Error::Unsupported => no_memory(),
     })?;
     notes.set_srgb();
     if is_srgb {
-        return Ok(raster);
+        return Ok((raster, false));
     }
     let raster = if profile.kind() == Kind::Rgb { coloured(raster)? } else { raster };
     let (raster, is_clipped) = converted(&raster, &profile)?;
     report.warn("gamut_reduced", is_clipped);
-    Ok(raster)
+    Ok((raster, false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Notes, Word, word};
+
+    /// EXIF with the sign of Adobe's colours, and a number for them: 1 is sRGB, 65535 none that EXIF knows.
+    fn exif(colours: u16) -> Vec<u8> {
+        [
+            &b"II*\0\x08\0\0\0\x01\0\x69\x87\x04\0\x01\0\0\0\x1a\0\0\0\0\0\0\0"[..],
+            b"\x02\0\x01\xa0\x03\0\x01\0\0\0",
+            &colours.to_le_bytes(),
+            b"\0\0\x05\xa0\x04\0\x01\0\0\0\x38\0\0\0\0\0\0\0",
+            b"\x01\0\x01\0\x02\0\x04\0\0\0R03\0\0\0\0\0",
+        ]
+        .concat()
+    }
+
+    /// The decoders of AVIF, HEIC and JPEG XL make the colours sRGB's themselves. To do it again by EXIF would be once too often.
+    #[test]
+    fn exif_counts_only_where_nothing_else_does() {
+        let notes = |colours| Notes { exif: Some(exif(colours)), ..Notes::default() };
+        assert!(matches!(word(&notes(65_535), false, false), Word::Told(_)));
+        assert!(matches!(word(&notes(65_535), false, true), Word::Srgb));
+        assert!(matches!(word(&notes(1), false, false), Word::Nothing));
+        let told = Notes { srgb: Some(0), ..notes(65_535) };
+        assert!(matches!(word(&told, false, false), Word::Srgb));
+        assert!(matches!(word(&Notes::default(), false, false), Word::Nothing));
+    }
 }

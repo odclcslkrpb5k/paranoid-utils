@@ -51,41 +51,50 @@ impl Notes {
     pub(crate) fn is_other_than_srgb(&self) -> bool {
         /// sRGB in H.273's numbers, as a PNG has them.
         const SRGB: [u8; 4] = [1, 13, 0, 1];
+        if let Some(cicp) = self.cicp {
+            return cicp != SRGB;
+        }
+        self.icc.is_none() && self.srgb.is_none() && !self.is_nearly_srgb()
+    }
+
+    /// Whether the gamma and the colours, as far as there are any, are sRGB's but for rounding.
+    pub(crate) fn is_nearly_srgb(&self) -> bool {
         /// Its gamma as PNG advises to write it, and how far off it may be: both 1/2.2 and 0.4546 are met.
         const GAMMA: (u32, u32) = (45_455, 200);
         /// Its white, red, green and blue, and how far off each number may be: old programs of Adobe's write them rounded down.
         const PRIMARIES: ([u32; 8], u32) =
             ([31_270, 32_900, 64_000, 33_000, 30_000, 60_000, 15_000, 6_000], 100);
-        if let Some(cicp) = self.cicp {
-            return cicp != SRGB;
-        }
-        self.icc.is_none()
-            && self.srgb.is_none()
-            && (self.gamma.is_some_and(|own| own.abs_diff(GAMMA.0) > GAMMA.1)
-                || self.chromaticities.is_some_and(|own| {
-                    own.iter().zip(PRIMARIES.0).any(|(own, its)| own.abs_diff(its) > PRIMARIES.1)
-                }))
-    }
-
-    /// Whether a file of format `to` can say of its colours what this does.
-    pub(crate) fn is_told_in(&self, to: Format) -> bool {
-        let is_profile = self.icc.as_ref().is_some_and(|own| own.len() <= LONGEST_PROFILE);
-        to == Format::Png || (to == Format::Jpeg && is_profile)
-    }
-
-    /// Whether the colours are Adobe RGB by EXIF alone, which is how many cameras say it.
-    pub(crate) fn is_adobe_by_exif(&self) -> bool {
-        let is_told = self.icc.is_some()
-            || self.cicp.is_some()
-            || self.srgb.is_some()
-            || self.gamma.is_some()
-            || self.chromaticities.is_some();
-        let sign = || {
-            let exif = self.exif.as_ref()?;
-            let at = sign_place(Tiff::new(exif)?)?;
-            exif.get(at..at.checked_add(3)?)
+        let is_near = |own: [u32; 8]| {
+            own.iter().zip(PRIMARIES.0).all(|(own, its)| own.abs_diff(its) <= PRIMARIES.1)
         };
-        !is_told && sign() == Some(b"R03")
+        self.gamma.is_none_or(|own| own.abs_diff(GAMMA.0) <= GAMMA.1)
+            && self.chromaticities.is_none_or(is_near)
+    }
+
+    /// Whether nothing but EXIF says what the colours are.
+    pub(crate) fn is_silent(&self) -> bool {
+        self.icc.is_none()
+            && self.cicp.is_none()
+            && self.srgb.is_none()
+            && self.gamma.is_none()
+            && self.chromaticities.is_none()
+    }
+
+    /// Whether the profile, if there is one, has room in a JPEG.
+    pub(crate) fn has_short_profile(&self) -> bool {
+        self.icc.as_ref().is_some_and(|own| own.len() <= LONGEST_PROFILE)
+    }
+
+    /// Whether EXIF says that the colours are Adobe RGB, as many cameras do.
+    pub(crate) fn is_adobe_by_exif(&self) -> bool {
+        let sign = |exif: &Vec<u8>| {
+            let tiff = Tiff::new(exif)?;
+            // That they are sRGB's goes against the sign, which may be left over.
+            let is_srgb = colours_place(tiff).and_then(|at| tiff.short(at)) == Some(EXIF_SRGB);
+            let at = sign_place(tiff).filter(|_| !is_srgb)?;
+            Some(exif.get(at..at.checked_add(3)?)? == b"R03")
+        };
+        self.exif.as_ref().and_then(sign) == Some(true)
     }
 
     /// Says that the colours are sRGB's, as they are now.
@@ -166,17 +175,24 @@ fn sign_place(exif: Tiff<'_>) -> Option<usize> {
     exif.find(exif.inside(inner, SIGN.0)?, SIGN.1).map(|(_, at)| at)
 }
 
+/// EXIF's number for sRGB.
+const EXIF_SRGB: u16 = 1;
+
+/// Where EXIF has its number for the colours.
+fn colours_place(exif: Tiff<'_>) -> Option<usize> {
+    /// Its tag.
+    const COLOURS: u16 = 0xA001;
+    let inner = exif.inside(exif.first()?, EXIF)?;
+    exif.find(inner, COLOURS).filter(|(kind, _)| *kind == SHORT).map(|(_, at)| at)
+}
+
 /// EXIF has a word of its own for colours: sRGB or none of those it knows, and a sign for Adobe's that cameras put beside it.
 fn set_srgb_in_exif(exif: &mut [u8]) {
-    /// The tag of the colours, and the number that is sRGB.
-    const COLOURS: (u16, u16) = (0xA001, 1);
     /// What the sign is for sRGB.
     const SIGN: [u8; 4] = *b"R98\0";
     let Some(tiff) = Tiff::new(exif) else { return };
-    let Some(inner) = tiff.first().and_then(|first| tiff.inside(first, EXIF)) else { return };
-    let (tag, number) = COLOURS;
-    let number = if tiff.is_little { number.to_le_bytes() } else { number.to_be_bytes() };
-    let colours = tiff.find(inner, tag).filter(|(kind, _)| *kind == SHORT).map(|(_, at)| at);
+    let number = if tiff.is_little { EXIF_SRGB.to_le_bytes() } else { EXIF_SRGB.to_be_bytes() };
+    let colours = colours_place(tiff);
     let of_sign = sign_place(tiff);
     let mut put = |at: Option<usize>, own: &[u8]| {
         let end = at.and_then(|at| at.checked_add(own.len()));

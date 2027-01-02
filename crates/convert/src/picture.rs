@@ -193,6 +193,8 @@ pub(crate) struct Picture {
     /// Something finer was there than the samples are.
     pub(crate) is_deeper: bool,
     pub(crate) inks: Inks,
+    /// The decoder made the colours sRGB's, by what the file says, where it has no profile.
+    pub(crate) is_made_srgb: bool,
     /// Its text is in another font than it names.
     pub(crate) is_font_other: bool,
     pub(crate) notes: Notes,
@@ -210,6 +212,7 @@ impl Picture {
             count: 1,
             is_deeper: false,
             inks: Inks::None,
+            is_made_srgb: false,
             is_font_other: false,
             notes: Notes::default(),
             tells_notes: true,
