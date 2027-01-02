@@ -89,7 +89,7 @@ Ordinary programs calculate with 64-bit floating point, where `0.1 + 0.2` is 0.3
 
 ## 6. Steps and proof
 
-1. `crates/number`: whole numbers, fractions, bounds, functions. Judged against Python's `fractions` and GNU `bc`, which share
+1. `crates/number`: whole numbers, fractions, bounds, functions. Judged against Python's `fractions` and `decimal`, which share
    no code with ours, on many random formulas; property tests; fuzzing.
 2. `crates/calc`: reading formulas, and answers. Each rule in §2 is a test, and the reader is fuzzed.
 3. The window: tests without a display, as paranoid-ui provides, then the real program on a virtual one, with screenshots.
@@ -98,8 +98,8 @@ Ordinary programs calculate with 64-bit floating point, where `0.1 + 0.2` is 0.3
 
 An independent review, then CI, then `main`, as before.
 
-Done on 2027-01-02: 1, 2 and 3, and an independent review, whose twelve findings each have a test. Open: inserting at the cursor, and
-pasted text of several lines, whose line ends the toolkit leaves out, so that `12` above `34` is pasted as `1234`. Both are
+Done on 2027-01-02: 1, 2 and 3, and an independent review, which found twelve faults. Eleven are mended, each with a test. Open: inserting at the cursor, and the
+twelfth, pasted text of several lines, whose line ends the toolkit leaves out, so that `12` above `34` is pasted as `1234`. Both are
 asked of paranoid-ui.
 
 ## 7. Settled by the owner, 2027-01-02

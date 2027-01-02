@@ -2,7 +2,7 @@
 
 use crate::bounds::{Float, Interval, Scale};
 use crate::natural::Natural;
-use crate::ratio::{Integer, Ratio};
+use crate::ratio::Ratio;
 use crate::value::{LAST, Value};
 use crate::work::{Error, Work};
 
