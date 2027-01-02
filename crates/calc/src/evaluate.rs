@@ -6,6 +6,7 @@ use crate::Fault;
 use crate::read::{Form, Join, Node};
 use crate::scan::{Constant, Function, Number};
 
+/// What a percentage is divided by.
 const HUNDRED: i64 = 100;
 
 pub(crate) struct Evaluator<'a> {

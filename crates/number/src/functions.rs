@@ -337,3 +337,46 @@ impl Scale<'_> {
 fn signed(bits: u64) -> i64 {
     i64::try_from(bits).unwrap_or(i64::MAX)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::work::Work;
+
+    /// With few bits and with many: the closer bounds have to lie within the wider ones, as the true value is in both.
+    #[test]
+    fn what_is_left_out_of_a_series_is_in_the_bounds() {
+        let work = &mut Work::default();
+        let third = crate::ratio::Ratio::of(1, 3);
+        for bits in 20_i64..90 {
+            let bounds = |precision| {
+                // Nothing of a finer try may be used again.
+                let scale = &mut Scale { precision, work: &mut work.clone() };
+                let of = scale.ratio(&third).unwrap();
+                let shifted = scale.add(&of, &Interval::from(bits)).unwrap();
+                let (sine, cosine) = scale.sine_and_cosine(&shifted).unwrap();
+                let small = of.times_bit(-9);
+                [
+                    scale.pi().unwrap(),
+                    scale.exp(&shifted).unwrap(),
+                    scale.log(&shifted).unwrap(),
+                    scale.arc_tangent(&shifted).unwrap(),
+                    scale.arc_sine(&of).unwrap(),
+                    sine,
+                    cosine,
+                    // Without the spare bits of the functions around them.
+                    scale.arc(&small, false).unwrap(),
+                    scale.arc(&small, true).unwrap(),
+                    scale.wave(&small, &Interval::from(1), 0).unwrap(),
+                    scale.arc_of_inverse(5, false).unwrap(),
+                    scale.arc_of_inverse(5, true).unwrap(),
+                ]
+            };
+            let wide = bounds(bits.unsigned_abs());
+            let close = bounds(400);
+            for (at, (wide, close)) in wide.iter().zip(&close).enumerate() {
+                assert!(wide.low <= close.low && close.high <= wide.high, "{at} at {bits} bits");
+            }
+        }
+    }
+}

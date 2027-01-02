@@ -24,6 +24,12 @@ clippy() {
   if grep '^warning' .cache/clippy.log; then return 1; fi
 }
 
+# The notices themselves go into a release: tools/release.
+# shellcheck disable=SC2329 # step calls it by name
+licences() {
+  tools/licences para-calc para-convert > .cache/licences.txt
+}
+
 committable_tree() {
   git diff --quiet && [[ -z "$(git ls-files --others --exclude-standard)" ]] && git write-tree
 }
@@ -50,6 +56,7 @@ step "plants still apply" prove-checks --applies-only
 step "format" cargo fmt --all --check
 step "clippy" clippy
 step "dependencies" tools/deny
+step "licences" licences
 step "tests" cargo nextest run --workspace --locked --no-fail-fast
 step "test floor" rust-checks test-floor --workspace
 # After the tests: it takes the longest, and a bug planted for a test would wait for it.

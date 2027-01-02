@@ -13,9 +13,11 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+para-calc = { path = "../crates/calc" }
 para-color = { path = "../crates/color" }
 para-convert = { path = "../crates/convert" }
 para-json = { path = "../crates/json" }
+para-number = { path = "../crates/number" }
 
 [[bin]]
 name = "convert"
@@ -27,6 +29,13 @@ bench = false
 [[bin]]
 name = "fonts"
 path = "fuzz_targets/fonts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "formula"
+path = "fuzz_targets/formula.rs"
 test = false
 doc = false
 bench = false

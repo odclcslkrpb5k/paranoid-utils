@@ -20,7 +20,7 @@ cargo "+$FUZZ_NIGHTLY" fuzz build --fuzz-dir fuzz --release
 # few words of each kind.
 seeds=$work/seeds
 rm -rf "$seeds"
-mkdir -p "$seeds"/{convert,fonts,json,profile,request,talk}
+mkdir -p "$seeds"/{convert,fonts,formula,json,profile,request,talk}
 cp crates/convert/tests/fixtures/fonts/*.ttf "$seeds/fonts/"
 cp crates/color/tests/fixtures/*.icc "$seeds/profile/"
 for sample in crates/convert/tests/fixtures/*.*; do
@@ -38,6 +38,9 @@ for to in 0 2; do
   gzip --stdout --name crates/convert/tests/fixtures/text.svg |
     cat <(printf '%b' "\\x0$to\\x08") - > "$seeds/convert/packed-$to"
 done
+# Every formula that the tests have.
+grep -oE '^        \("([^"\\]|\\.)*"' crates/calc/tests/formulas.rs | sed -E 's/^ *\("(.*)"$/\1/' |
+  split --lines=1 --suffix-length=4 - "$seeds/formula/"
 json='{"defaults":{"to":"png","strict":true},"jobs":[{"input":"a","quality":9,"background":"#00ff00"}],"jobs_at_once":2}'
 printf '%s' "$json" > "$seeds/json/request"
 printf '[1,-0.5e+3,"\\u00e9\\ud83d\\ude00\\n",null,{"a":[]}]' > "$seeds/json/kinds"

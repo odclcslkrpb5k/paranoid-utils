@@ -10,7 +10,7 @@ IFS=$'\n\t'
 cd "$(dirname "$0")/.."
 build=${1:?the build\'s hash}
 [[ $build =~ ^[0-9a-f]{12}$ ]] || { printf 'release: not a build hash: %s\n' "$build"; exit 2; }
-programs=(para-convert)
+programs=(para-calc para-convert)
 # musl, as its licence asks for a notice alone. Measured beside glibc (2027-01-01): at most 7% slower.
 target=x86_64-unknown-linux-musl
 out=.cache/release/$build
@@ -32,6 +32,7 @@ for name in "${programs[@]}"; do
   fi
   [[ $("$out/$name" --version) == "$name $build" ]] || { printf 'release: %s is of another build\n' "$name"; exit 1; }
 done
+cp crates/calc/para-calc.desktop.in "$out/"
 rust=$(rustc --print sysroot)/share/doc/clippy/LICENSE-MIT
 {
   printf 'These programs contain the Rust standard library and the C library musl. Their notices:\n'
@@ -39,6 +40,7 @@ rust=$(rustc --print sysroot)/share/doc/clippy/LICENSE-MIT
   cat "$rust"
   printf '\n======== musl 1.2.5\n\n'
   cat docs/notices/musl.txt
+  tools/licences "${programs[@]}"
 } > "$out/third-party-licences.txt"
 (cd "$out" && sha256sum -- * > ../sums && mv ../sums SHA256SUMS)
 printf 'release: %s\n' "$out"

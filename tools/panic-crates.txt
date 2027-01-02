@@ -1,6 +1,9 @@
 # The crates that read outside data, and the programs they are in: panic-sites (AD-2).
 para-color
 para-json
+para-number
 # not listed: para-confine reads nothing from outside, and runs before anything is read
+# not listed: para-calc has the toolkit in it, whose own project lists its. What panics while a formula is worked out is caught on
+# the thread that does it (crates/calc/src/worker.rs), and told as a bug.
 # not listed: para-convert has the decoders in it, whose own project lists theirs. What panics or aborts while it reads a
 # file does so in the confined child, whose end the parent reports; what panics in the parent is answered all the same.

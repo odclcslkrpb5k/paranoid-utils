@@ -101,3 +101,5 @@ jobs:
           printf 'P3\n1 1\n255\n1 2 3\n' > a.ppm
           ~/.local/bin/para-convert a.ppm -o a.png
           test -s a.png
+          test "$(~/.local/bin/para-calc --version)" = "para-calc ${GITHUB_SHA:0:12}"
+          grep -qx "Exec=$HOME/.local/bin/para-calc" ~/.local/share/applications/para-calc.desktop

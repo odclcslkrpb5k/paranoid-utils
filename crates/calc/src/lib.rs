@@ -12,8 +12,12 @@
 )]
 
 mod evaluate;
+pub mod history;
 mod read;
 mod scan;
+mod tape;
+pub mod window;
+pub mod worker;
 
 use std::ops::Range;
 

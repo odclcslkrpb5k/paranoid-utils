@@ -1,4 +1,5 @@
 //! Formulas and their answers: what docs/para-calc.md promises, and Python's word on thousands more.
+#![expect(clippy::unwrap_used, reason = "helpers of tests, whose failure is the test's")]
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};

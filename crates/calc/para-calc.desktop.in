@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator (para-calc)
+GenericName=Calculator
+Comment=Type a formula and keep the answers
+Icon=accessories-calculator
+StartupWMClass=para-calc
+TryExec=@BIN@
+Exec=@BIN@
+Terminal=false
+StartupNotify=true
+Categories=Utility;Calculator;
+Keywords=math;arithmetic;formula;percent;

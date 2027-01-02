@@ -7,7 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+para-json.workspace = true
 para-number.workspace = true
+paranoid-ui.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

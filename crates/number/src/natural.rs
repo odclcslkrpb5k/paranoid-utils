@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 
 use crate::work::{Error, Work};
 
+/// Half of what the processor multiplies into, so that no product is lost.
 const LIMB_BITS: u64 = 32;
 
 /// No number gets longer, in bits: 2 MB. Every other limit is far below; this one is for what they forget.
@@ -386,6 +387,7 @@ fn reduce(part: &mut [u32], divisor: &[u32]) -> u32 {
 }
 
 #[cfg(test)]
+#[expect(clippy::arithmetic_side_effects, reason = "helpers of tests, whose failure is the test's")]
 mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;

@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use para_number::{Error, Value, Work};
 
+#[expect(clippy::unwrap_used, reason = "test helpers: a panic is the failure")]
 fn text(value: &Value) -> String {
     value.decimal_text(&mut Work::default()).unwrap().text
 }

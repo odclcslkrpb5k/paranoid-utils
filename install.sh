@@ -64,7 +64,8 @@ main() {
     [[ $listed != *" $name "* ]] || die "the release lists $name twice"
     listed+="$name "
     case $name in
-      para-convert) programs+=("$name") ;;
+      para-calc | para-convert) programs+=("$name") ;;
+      para-calc.desktop.in) ;;
       third-party-licences.txt) ;;
       *) die "this installer doesn't know what to do with $name" ;;
     esac
@@ -75,7 +76,7 @@ main() {
     local wanted=()
     read -ra wanted <<<"${only//$'\n'/ }"
     for name in "${wanted[@]}"; do
-      [[ $listed == *" $name "* && $name == para-* ]] || die "the release has no utility called $name"
+      [[ $listed == *" $name "* && $name == para-* && $name != *.* ]] || die "the release has no utility called $name"
       [[ " ${programs[*]:-} " == *" $name "* ]] || programs+=("$name")
     done
   fi
@@ -84,11 +85,32 @@ main() {
   # Catches corrupted or truncated downloads. (The sums come from the same release, so this is not a defence
   # against a compromised GitHub account.)
   local got said build=""
+  local wanted_files=("${programs[@]}")
   for name in "${programs[@]}"; do
+    [[ $listed != *" $name.desktop.in "* ]] || wanted_files+=("$name.desktop.in")
+  done
+  for name in "${wanted_files[@]}"; do
     [[ -z $base ]] || fetch "$name"
-    (cd "$src" && grep -E "^[0-9a-f]{64} [ *]$name\$" SHA256SUMS | sha256sum --quiet --strict -c -) \
+    (cd "$src" && grep -E "^[0-9a-f]{64} [ *]${name//./[.]}\$" SHA256SUMS | sha256sum --quiet --strict -c -) \
       || die "checksum mismatch: $name (if a release came out just now, try again)"
   done
+
+  # Puts a program into the desktop's menu. Without it the program still runs, so nothing here ends the script.
+  launcher() {
+    local entries=$prefix/share/applications new
+    # What these mean in such an entry, and in sed, is not what they are in a path.
+    if [[ ! $bindir/$1 =~ ^[A-Za-z0-9/._+-]+$ ]]; then
+      say "$1 is not in the desktop's menu: its path has characters that an entry there can't hold"
+      return 0
+    fi
+    if mkdir -p "$entries" && new=$(mktemp "$entries/.$1.XXXXXX") && made+=("$new") \
+      && sed "s|@BIN@|$bindir/$1|g" "$src/$1.desktop.in" > "$new" && chmod 644 "$new" \
+      && mv -fT -- "$new" "$entries/$1.desktop"; then
+      say "  $entries/$1.desktop"
+    else
+      say "$1 is not in the desktop's menu: $entries can't be written"
+    fi
+  }
 
   # All of it is written beside its place first and has to run there, and is only then renamed: a full disk
   # or a wrong file leaves what was there, and running programs keep the old files.
@@ -115,6 +137,9 @@ main() {
 
   say "installed paranoid-utils $build"
   for name in "${programs[@]}"; do say "  $bindir/$name"; done
+  for name in "${programs[@]}"; do
+    [[ $listed != *" $name.desktop.in "* ]] || launcher "$name"
+  done
   case ":$PATH:" in
     *":$bindir:"*) ;;
     *) say "$bindir is not in your PATH: add it, or call the programs by their full names" ;;

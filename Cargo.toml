@@ -43,6 +43,8 @@ paranoid-xcf = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev =
 paranoid-togif = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "6f7f988dce2baaa9c94d6ef94fac5b486a2f687a" }
 paranoid-tojpeg = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "6f7f988dce2baaa9c94d6ef94fac5b486a2f687a" }
 paranoid-topng = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "6f7f988dce2baaa9c94d6ef94fac5b486a2f687a" }
+# The family's toolkit for windows, for para-calc.
+paranoid-ui = { git = "https://github.com/odclcslkrpb5k/paranoid-ui", rev = "d2f9ee3cddc10eb1c778d770ce9d1d2a0f5b2cda" }
 # Tests only: properties of every parser (TS-16).
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 

@@ -30,7 +30,9 @@ const MOST_FACTORIAL: u64 = 1_000_000;
 /// Up to here it fits `MOST_EXACT`.
 const MOST_EXACT_FACTORIAL: u64 = 5_900;
 
+/// Degrees, by definition; radians have pi for it.
 const HALF_TURN: i64 = 180;
+/// After so many degrees every angle comes again.
 const FULL_TURN: i64 = 360;
 
 pub(crate) const OUTSIDE: &str = "only numbers from -1 to 1 have an inverse sine or cosine";

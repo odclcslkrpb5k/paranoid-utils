@@ -153,3 +153,26 @@ plant_times_rounded() { sed -i 's/            return if self.clock > 0 \&\& apar
 plant_same_not_joined() { sed -i 's/in_a_gif(own, has_alpha) == in_a_gif(other, has_alpha))/in_a_gif(own, false) == in_a_gif(other, has_alpha))/' crates/convert/src/picture.rs; }
 plant_fine_clock_rounded() { sed -i 's/let most = common(time.above, time.below);/let most = common(time.above, 1);/' crates/convert/src/animate.rs; }
 plant_rounding_forgotten() { sed -i 's/self.late = told.checked_signed_diff(wanted)/self.late = told.checked_signed_diff(told)/' crates/convert/src/animate.rs; }
+
+number=crates/number/src
+calc=crates/calc/src
+
+plant_guess_not_put_right() { sed -i 's/^    if borrow {$/    if borrow \&\& divisor.is_empty() {/' "$number/natural.rs"; }
+plant_rounded_inward() { sed -i 's/let is_away = lost && is_negative == (toward == Toward::Less);/let is_away = lost \&\& is_negative != (toward == Toward::Less);/' "$number/bounds.rs"; }
+plant_rest_of_a_series_forgotten() { sed -i 's/let most = term.size().high.times_bit(1);/let most = term.size().high.times_bit(-200);/' "$number/functions.rs"; }
+plant_digits_from_one_bound() { sed -i 's/if low != high && !is_near {/if low != high \&\& !is_near \&\& high.size >= limit {/' "$number/decimal.rs"; }
+plant_taken_for_one() { sed -i '/^    \/\/ As in `with_digits`.$/{n;s/saturating_sub(1)/saturating_add(1)/}' "$number/decimal.rs"; }
+plant_marked_exact() { sed -i 's/^                is_exact: false,$/                is_exact: digits.place == 0,/' "$number/decimal.rs"; }
+plant_hidden_by_a_power() { sed -i 's/            if is_partial {/            if is_partial \&\& steps > 4000 {/' "$number/value.rs"; }
+plant_chain_without_end() { sed -i 's/^const MOST_STEPS: u32 = 400;/const MOST_STEPS: u32 = u32::MAX;/' "$number/value.rs"; }
+plant_percent_of_nothing() { sed -i 's/if is_percentage && !is_share {/if is_percentage \&\& !is_share \&\& !is_less {/' "$calc/evaluate.rs"; }
+plant_read_one_way() { sed -i 's/^        divided.map(|before| {$/        divided.filter(|_| self.at == 0).map(|before| {/' "$calc/read.rs"; }
+plant_angle_without_its_unit() { sed -i 's/added.push((at.end, ")°"));/added.push((at.end, ")"));/' "$calc/read.rs"; }
+plant_nested_without_end() { sed -i 's/if self.depth >= MOST_DEPTH {/if self.depth > MOST_DEPTH {/' "$calc/read.rs"; }
+plant_history_for_everybody() { sed -i 's/^const FILE_MODE: u32 = 0o600;/const FILE_MODE: u32 = 0o644;/' "$calc/history.rs"; }
+plant_other_window_forgotten() { sed -i 's/            Ok(rows) => {$/            Ok(mut rows) => {\n                rows.drain(..rows.len().saturating_sub(1));/' "$calc/history.rs"; }
+plant_link_replaced() { sed -i 's/let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());/let path = path.to_owned();/' "$calc/history.rs"; }
+plant_old_preview_goes_on() { sed -i 's/^            stop.store(true, Ordering::Relaxed);/            stop.store(false, Ordering::Relaxed);/' "$calc/worker.rs"; }
+plant_entered_and_forgotten() { sed -i 's/self.asks.retain(|ask| !matches!(ask, Ask::Preview(..)));/self.asks.clear();/' "$calc/worker.rs"; }
+plant_one_click_inserts() { sed -i 's/MouseButton::Left) if count == 2 => {/MouseButton::Left) if count <= 2 => {/' "$calc/tape.rs"; }
+plant_package_without_a_word() { sed -i '/^| `gethostname` |/d' docs/dependencies.md; }

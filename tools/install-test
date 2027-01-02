@@ -59,7 +59,10 @@ stand_in "$other" "para-convert $other"
 install_it() { env "$@" bash "$top/install.sh" > "$work/said" 2>&1; }
 is_build() {
   [[ $("$bin/para-convert" --version) == "para-convert $1" ]] || fail "it is not $1"
-  [[ $(ls -A "$bin") == para-convert ]] || fail "something else was left in $bin"
+  local file
+  while IFS= read -r file; do
+    [[ $file == "$bin/para-calc" || $file == "$bin/para-convert" ]] || fail "$file was left behind"
+  done < <(find "$bin" -mindepth 1 -maxdepth 1)
 }
 refuses() {  # refuses <what it says> <environment...>: and what was there stays
   if install_it "${@:2}"; then fail "installed, though it should say: $1"; fi
@@ -70,6 +73,12 @@ refuses() {  # refuses <what it says> <environment...>: and what was there stays
 install_it || fail "the latest can't be installed"
 is_build "$build"
 cmp "$release/para-convert" "$bin/para-convert"
+cmp "$release/para-calc" "$bin/para-calc"
+[[ $("$bin/para-calc" --version) == "para-calc $build" ]] || fail "para-calc is not $build"
+entry=$HOME/.local/share/applications/para-calc.desktop
+grep -qx "Exec=$bin/para-calc" "$entry" || fail "the desktop's menu doesn't have para-calc"
+if grep -F '@' "$entry"; then fail "something in the entry was not filled in"; fi
+[[ $(ls -A "${entry%/*}") == para-calc.desktop ]] || fail "something else was left beside the entry"
 grep -qF "is not in your PATH" "$work/said" || fail "says nothing of PATH"
 printf 'P3\n1 1\n255\n1 2 3\n' > "$work/a.ppm"
 "$bin/para-convert" "$work/a.ppm" -o "$work/a.png" 2> "$work/said" || fail "what was installed doesn't work"
@@ -80,6 +89,14 @@ is_build "$build"
 if grep -F "is not in your PATH" "$work/said"; then fail "it is in the PATH"; fi
 install_it PARA_FROM="$release" PARA_PREFIX="$work/a folder" || fail "can't be installed from a folder"
 [[ -x "$work/a folder/bin/para-convert" ]] || fail "not under PARA_PREFIX"
+grep -qF "characters that an entry there can't hold" "$work/said" || fail "says nothing of the entry left out"
+[[ ! -e "$work/a folder/share" ]] || fail "an entry with a path that it can't hold"
+install_it PARA_ONLY=para-convert PARA_PREFIX="$work/one" || fail "one utility can't be installed elsewhere"
+[[ $(ls -A "$work/one/bin") == para-convert && ! -e $work/one/share ]] || fail "more than the one was installed"
+mkdir "$work/blocked"
+touch "$work/blocked/share"
+install_it PARA_PREFIX="$work/blocked" || fail "a menu that can't be written stops all"
+[[ -x $work/blocked/bin/para-calc ]] || fail "para-calc is missing without a menu"
 
 install_it PARA_ONLY="para-convert  para-convert" || fail "a name given twice fails"
 is_build "$build"
@@ -96,6 +113,7 @@ if install_it PARA_PREFIX="$work/taken"; then fail "installed into a folder"; fi
 refuses "must be an absolute path" PARA_PREFIX=here
 refuses "must be a 12-character build hash" PARA_VERSION=main
 refuses "no utility called para-nothing" PARA_ONLY=para-nothing
+refuses "no utility called para-calc.desktop.in" PARA_ONLY=para-calc.desktop.in
 refuses "no utility called para*" PARA_ONLY="para*"
 refuses "no utility called third-party-licences.txt" PARA_ONLY=third-party-licences.txt
 refuses "download failed" PARA_VERSION=ffffffffffff
