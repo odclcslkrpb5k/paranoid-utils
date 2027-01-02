@@ -136,3 +136,5 @@ plant_losing_profile_goes_along() { sed -i 's/^        if let Some(profile) = no
 plant_adobes_sign_not_seen() { sed -i 's/== b"R03")/== b"R98")/' crates/convert/src/notes.rs; }
 plant_unseen_colours_told() { sed -i 's/^        self.is_clipped = is_clipped;/        self.is_clipped |= is_clipped;/' crates/color/src/srgb.rs; }
 plant_made_srgb_forgotten() { sed -i 's/^                is_made_srgb: true,/                is_made_srgb: false,/' crates/convert/src/decode.rs; }
+plant_profile_beside_numbers_lost() { sed -i 's/is_weaker && notes.icc.is_some() && notes.cicp.and_then(by_numbers).is_none()/notes.icc.is_some() \&\& (is_weaker || matches!(self, Self::Numbers(_)))/' crates/convert/src/colours.rs; }
+plant_unused_numbers_told() { sed -i '/^            notes.cicp = None;$/d' crates/convert/src/colours.rs; }

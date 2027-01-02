@@ -71,15 +71,6 @@ impl Notes {
             && self.chromaticities.is_none_or(is_near)
     }
 
-    /// Whether nothing but EXIF says what the colours are.
-    pub(crate) fn is_silent(&self) -> bool {
-        self.icc.is_none()
-            && self.cicp.is_none()
-            && self.srgb.is_none()
-            && self.gamma.is_none()
-            && self.chromaticities.is_none()
-    }
-
     /// Whether the profile, if there is one, has room in a JPEG.
     pub(crate) fn has_short_profile(&self) -> bool {
         self.icc.as_ref().is_some_and(|own| own.len() <= LONGEST_PROFILE)

@@ -1288,52 +1288,88 @@ const ADOBE_BY_EXIF: &[u8] = b"II*\0\x08\0\0\0\x01\0\x69\x87\x04\0\x01\0\0\0\x1a
     \x01\0\x05\xa0\x04\0\x01\0\0\0\x2c\0\0\0\0\0\0\0\
     \x01\0\x01\0\x02\0\x04\0\0\0R03\0\0\0\0\0";
 
-/// Whatever is said of a picture's colours, in whatever contradiction, they look the same by every way: at once, and by a PNG or a
-/// JPEG, which say it in their own words.
+/// A PNG with the chunk sRGB put behind its first, as the encoder leaves it out beside a profile.
+fn with_srgb(png: &[u8]) -> Vec<u8> {
+    /// Where the first chunk ends: eight bytes of a mark, and 25 of its own.
+    const FIRST: usize = 33;
+    let (head, rest) = png.split_at(FIRST);
+    [head, b"\0\0\0\x01sRGB\0\xae\xce\x1c\xe9", rest].concat()
+}
+
+/// Whatever is said of a picture's colours, in whatever contradiction, the strongest word that can be used counts, and they look
+/// the same by every way: at once, and by a PNG or a JPEG, which say it in their own words.
 #[test]
 fn colours_are_the_same_by_every_way() {
     use paranoid_topng::Facts;
+    /// Adobe RGB's pixel in sRGB, by Little CMS.
+    const ADOBE: [u8; 3] = [227, 100, 42];
+    /// Light as it is, by sRGB's curve.
+    const LIGHT: [u8; 3] = [229, 168, 122];
+    let (own, p3_seen) = ([200, 100, 50], [VIVID.1[0], VIVID.1[1], VIVID.1[2]]);
     let (srgb, p3, grey) =
         (profile("sRGB-v2-micro.icc"), profile("DisplayP3-v4.icc"), profile("sGrey-v4.icc"));
     let mut damaged = p3.clone();
     damaged[36..40].copy_from_slice(b"odd!");
-    let old = (45_454, [31_269, 32_899, 63_999, 33_001, 30_000, 60_000, 15_000, 5_999]);
-    let adobe = (45_470, [31_270, 32_900, 64_000, 33_000, 21_000, 71_000, 15_000, 6_000]);
-    let said = |(gamma, colours)| Facts {
-        gamma: Some(gamma),
-        chromaticities: Some(colours),
-        ..Facts::default()
-    };
-    let weaker =
-        [Facts::default(), Facts { srgb: Some(0), ..Facts::default() }, said(old), said(adobe)];
+    let old = [31_269, 32_899, 63_999, 33_001, 30_000, 60_000, 15_000, 5_999];
+    let adobe = [31_270, 32_900, 64_000, 33_000, 21_000, 71_000, 15_000, 6_000];
+    let said = |gamma, chromaticities| Facts { gamma, chromaticities, ..Facts::default() };
+    // What each means, if nothing before it can be used. The second is beside a chunk sRGB, and goes against it.
+    let numbers = [
+        (None, None),
+        (Some([1, 13, 0, 1]), Some(own)),
+        (Some([12, 13, 0, 1]), Some(p3_seen)),
+        // Light brighter than white.
+        (Some([9, 16, 0, 1]), None),
+    ];
+    let profiles = [
+        (None, None),
+        (Some(&srgb), Some(own)),
+        (Some(&p3), Some(p3_seen)),
+        (Some(&grey), None),
+        (Some(&damaged), None),
+    ];
+    let weaker = [
+        (said(None, None), false, None),
+        (said(Some(100_000), None), true, Some(own)),
+        (said(Some(100_000), None), false, Some(LIGHT)),
+        (said(Some(45_454), Some(old)), false, Some(own)),
+        (said(Some(45_470), Some(adobe)), false, Some(ADOBE)),
+    ];
+    let signs = [(None, None), (Some(ADOBE_BY_EXIF), Some(ADOBE))];
     let mut folder = Folder::new();
-    let mut names = Vec::new();
-    // sRGB, Display P3, and light brighter than white, which cannot be read.
-    for cicp in [None, Some([1, 13, 0, 1]), Some([12, 13, 0, 1]), Some([9, 16, 0, 1])] {
-        for icc in [None, Some(&srgb), Some(&p3), Some(&grey), Some(&damaged)] {
-            for weaker in &weaker {
-                for exif in [None, Some(ADOBE_BY_EXIF)] {
+    let mut all = Vec::new();
+    for (cicp, first) in numbers {
+        for (icc, second) in profiles {
+            for (weaker, has_srgb, third) in &weaker {
+                for (exif, fourth) in signs {
                     let facts = Facts { cicp, icc: icc.map(Vec::as_slice), exif, ..*weaker };
-                    let name = names.len().to_string();
-                    folder = folder.with(&name, &png(&[200, 100, 50].repeat(16), 3, &facts));
-                    names.push((
-                        name,
-                        format!(
-                            "{cicp:?} {:?} {:?} {}",
-                            icc.map(Vec::len),
-                            weaker.gamma,
-                            exif.is_some()
-                        ),
-                    ));
+                    let mut file = png(&own.repeat(16), 3, &facts);
+                    if *has_srgb {
+                        file = with_srgb(&file);
+                    }
+                    let name = all.len().to_string();
+                    folder = folder.with(&name, &file);
+                    let wanted = first.or(second).or(*third).or(fourth).unwrap_or(own);
+                    // A profile that can be used goes along, and nothing is lost of it.
+                    let is_sound =
+                        second.is_some() || (icc.is_none() && cicp != Some([9, 16, 0, 1]));
+                    all.push((name, wanted, cicp, icc.filter(|_| second.is_some()), is_sound));
                 }
             }
         }
     }
-    let ways = [("png", ""), ("jpg", ""), ("png", r#","srgb":true"#), ("jpg", r#","srgb":true"#)];
+    assert_eq!(all.len(), 200);
+    let ways = [
+        ("png", ""),
+        ("jpg", ""),
+        ("png", r#","srgb":true"#),
+        ("jpg", r#","srgb":true"#),
+        ("png", r#","strip":true"#),
+    ];
     let job =
         |from: &str, to: &str, more: &str| format!(r#"{{"input":"{from}","output":"{to}"{more}}}"#);
     let (mut first, mut second) = (Vec::new(), Vec::new());
-    for (name, _) in &names {
+    for (name, ..) in &all {
         first.push(job(name, &format!("{name}.ppm"), ""));
         for (number, (kind, more)) in ways.iter().enumerate() {
             let quality = if *kind == "jpg" { r#","quality":100"# } else { "" };
@@ -1342,29 +1378,34 @@ fn colours_are_the_same_by_every_way() {
             second.push(job(&by, &format!("{by}.ppm"), ""));
         }
     }
-    for jobs in [first, second] {
-        let (answer, _) = ask(&folder, &format!(r#"{{"jobs":[{}]}}"#, jobs.join(",")));
-        for (code, job) in codes(&answer).iter().zip(&jobs) {
-            assert!(code.starts_with("ok"), "{job}: {code}");
-            assert!(code.matches("profile_").count() <= 1, "one loss told twice: {job}: {code}");
+    let ask_all =
+        |jobs: &[String]| codes(&ask(&folder, &format!(r#"{{"jobs":[{}]}}"#, jobs.join(","))).0);
+    let told = ask_all(&first);
+    for ((name, .., is_sound), told) in all.iter().zip(told.chunks(1 + ways.len())) {
+        for told in told {
+            let count = told.matches("profile_").count();
+            assert!(told.starts_with("ok") && count <= 1, "{name}: {told}");
+            assert!(!is_sound || count == 0, "{name}: nothing was lost, and it is told: {told}");
         }
     }
-    let pixel = |name: &str| tail(&folder.read(name), 3).to_vec();
-    let mut all = std::collections::BTreeSet::new();
-    for (name, what) in &names {
-        let wanted = pixel(&format!("{name}.ppm"));
-        for (number, (kind, more)) in ways.iter().enumerate() {
-            let own = pixel(&format!("{name}-{number}.{kind}.ppm"));
+    assert!(ask_all(&second).iter().all(|told| told.starts_with("ok")));
+    for (name, wanted, cicp, icc, _) in &all {
+        let is_near = |file: &str, most: u8| {
+            let own = tail(&folder.read(file), 3).to_vec();
+            let is_near = own.iter().zip(wanted).all(|(own, wanted)| own.abs_diff(*wanted) <= most);
+            assert!(is_near, "{file}, {cicp:?}, {:?}: {own:?} for {wanted:?}", icc.map(Vec::len));
+        };
+        is_near(&format!("{name}.ppm"), 1);
+        for (number, (kind, _)) in ways.iter().enumerate() {
             // A JPEG is not exact, and a level of it may become two in other colours.
-            let most = if *kind == "jpg" { 4 } else { 1 };
-            let is_near =
-                own.iter().zip(&wanted).all(|(own, wanted)| own.abs_diff(*wanted) <= most);
-            assert!(is_near, "{what}: {own:?} by {kind} {more}, and {wanted:?} at once");
+            is_near(&format!("{name}-{number}.{kind}.ppm"), if *kind == "jpg" { 4 } else { 1 });
         }
-        all.insert(wanted);
+        // A PNG keeps every word that can be used, for programs that know only some.
+        let png = folder.read(&format!("{name}-0.png"));
+        let info = paranoid_png::probe(&png, paranoid_png::Limits::default()).unwrap();
+        assert_eq!(info.cicp, *cicp, "{name}");
+        assert!(icc.is_none() || info.icc.as_ref() == *icc, "{name}: its profile is gone");
     }
-    // As they are, by Display P3, and by Adobe RGB.
-    assert_eq!(all.len(), 3, "{all:?}");
 }
 
 #[test]

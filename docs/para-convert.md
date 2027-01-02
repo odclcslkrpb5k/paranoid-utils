@@ -198,9 +198,9 @@ PNG's own words for colours into a JPEG), and everywhere with `--srgb`, the colo
 - PNG's `cICP`, and its gamma and primaries. The curve of television is shown as sRGB's, as paranoid-codecs has it. Primaries without a gamma
   are believed, which browsers do not. Light brighter than white (PQ, HLG) is not read.
 - Where a file has several words for its colours, the strongest that can be used counts, by PNG's order: `cICP`, a profile, `sRGB`, gamma and
-  primaries. Last comes EXIF, as cameras mark Adobe RGB there alone, by the sign `R03`. A PNG keeps every word, for programs that know only some;
+  primaries. Last comes EXIF, as cameras mark Adobe RGB there alone, by the sign `R03`. A PNG keeps every word that can be used, for programs that know only some;
   a JPEG gets the one that counted, and where that is no profile, the colours are made sRGB's.
-- Whatever a file says, in whatever contradiction: its colours are the same at once, by a PNG and by a JPEG. A test holds 160 combinations to it.
+- Whatever a file says, in whatever contradiction: its colours are the same at once, by a PNG and by a JPEG. A test holds 200 combinations to it.
 - The decoders of AVIF, HEIC and JPEG XL make the colours sRGB's by themselves where there is no profile, and nothing is done again.
 - **Inks** become colours always, as no format written here has them: by their profile, or else by a rule of thumb, with a warning.
 - A picture that is sRGB by its profile, but for rounding, keeps every sample. Then EXIF's own word for colours is set to sRGB too.

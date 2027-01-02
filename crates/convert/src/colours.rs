@@ -12,8 +12,12 @@ use crate::picture::{Inks, Pixmap, Sample, coloured, each, no_memory, with_alpha
 
 /// The word that counts of all that is said of a picture's colours: the strongest that can be used (PNG, third edition, 4.3).
 enum Word {
-    /// By numbers, or by a gamma and colours, as a PNG says it, or by EXIF.
-    Told(Profile),
+    /// By numbers, which go before a profile.
+    Numbers(Profile),
+    /// By a gamma and colours, as a PNG says it.
+    Gamma(Profile),
+    /// By EXIF.
+    Exif(Profile),
     /// By the file's profile.
     Profile(Profile),
     /// That they are sRGB's.
@@ -24,10 +28,18 @@ enum Word {
     Nothing,
 }
 
+impl Word {
+    /// Whether it counts only because a profile that is there cannot be used.
+    fn is_after_profile(&self, notes: &Notes) -> bool {
+        let is_weaker = matches!(self, Self::Srgb | Self::Gamma(_) | Self::Exif(_));
+        is_weaker && notes.icc.is_some() && notes.cicp.and_then(by_numbers).is_none()
+    }
+}
+
 /// Which word counts: cICP, then a profile, then sRGB, then a gamma and colours, and then EXIF. Nothing is changed here.
 fn word(notes: &Notes, is_grey: bool, is_made_srgb: bool) -> Word {
     if let Some(profile) = notes.cicp.and_then(by_numbers) {
-        return if notes.is_other_than_srgb() { Word::Told(profile) } else { Word::Srgb };
+        return if notes.is_other_than_srgb() { Word::Numbers(profile) } else { Word::Srgb };
     }
     // A profile of greys says nothing of colours, and none here is of inks any more.
     let fits = |own: &Profile| own.kind() == Kind::Rgb || (own.kind() == Kind::Grey && is_grey);
@@ -46,7 +58,7 @@ fn word(notes: &Notes, is_grey: bool, is_made_srgb: bool) -> Word {
         let primaries = notes.chromaticities.map_or(PRIMARIES, by_chunk);
         return match Profile::of_primaries(primaries, transfer) {
             _ if notes.is_nearly_srgb() => Word::Srgb,
-            Some(profile) => Word::Told(profile),
+            Some(profile) => Word::Gamma(profile),
             None => Word::Unread,
         };
     }
@@ -55,7 +67,7 @@ fn word(notes: &Notes, is_grey: bool, is_made_srgb: bool) -> Word {
         Profile::of_primaries(by_chunk(ADOBE.1), power)
     };
     match notes.is_adobe_by_exif().then(adobe).flatten() {
-        Some(profile) => Word::Told(profile),
+        Some(profile) => Word::Exif(profile),
         None if notes.icc.is_some() || notes.cicp.is_some() => Word::Unread,
         None => Word::Nothing,
     }
@@ -166,6 +178,11 @@ pub(crate) fn settled<P: Pixmap>(
     let is_wished = settings.srgb == Some(true);
     let is_grey = raster.channels().count() < 3;
     let word = word(notes, is_grey, is_made_srgb);
+    if word.is_after_profile(notes) {
+        // It would go before the word that counts for whoever reads it otherwise.
+        notes.icc = None;
+        report.warn("profile_dropped", true);
+    }
     let profile = match word {
         Word::Nothing => return Ok((raster, false)),
         Word::Unread => return Ok((raster, true)),
@@ -176,8 +193,8 @@ pub(crate) fn settled<P: Pixmap>(
         }
         // A PNG tells all that is told here, and keeps every word for programs that know only some of them.
         _ if to == Format::Png && !is_wished => {
-            if notes.is_adobe_by_exif() && matches!(word, Word::Told(_)) && notes.is_silent() {
-                // So that programs know it that do not read EXIF.
+            if matches!(word, Word::Exif(_)) {
+                // So that programs know it that do not read EXIF, and where EXIF is stripped.
                 (notes.gamma, notes.chromaticities) = (Some(ADOBE.0), Some(ADOBE.1));
             }
             return Ok((raster, false));
@@ -191,7 +208,10 @@ pub(crate) fn settled<P: Pixmap>(
             notes.set_srgb();
             return Ok((raster, false));
         }
-        Word::Told(profile) | Word::Profile(profile) => profile,
+        Word::Numbers(profile)
+        | Word::Profile(profile)
+        | Word::Gamma(profile)
+        | Word::Exif(profile) => profile,
     };
     let is_srgb = Converter::is_srgb(&profile).map_err(|error| match error {
         Error::OutOfMemory | Error::Damaged | Error::Unsupported => no_memory(),
@@ -226,7 +246,7 @@ mod tests {
     #[test]
     fn exif_counts_only_where_nothing_else_does() {
         let notes = |colours| Notes { exif: Some(exif(colours)), ..Notes::default() };
-        assert!(matches!(word(&notes(65_535), false, false), Word::Told(_)));
+        assert!(matches!(word(&notes(65_535), false, false), Word::Exif(_)));
         assert!(matches!(word(&notes(65_535), false, true), Word::Srgb));
         assert!(matches!(word(&notes(1), false, false), Word::Nothing));
         let told = Notes { srgb: Some(0), ..notes(65_535) };
