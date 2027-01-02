@@ -6,7 +6,7 @@ Read `claude-notes/INDEX.md` at the start of every session and follow it. Durabl
 `claude-notes/` (gitignored), one topic per file, indexed in `INDEX.md`. If the folder is missing (a
 fresh clone or a new cloud machine), restore it from this project's shared notes: `agora read paranoid-utils`.
 
-Plans are in `docs/`: [para-convert](docs/para-convert.md).
+Plans are in `docs/`: [para-convert](docs/para-convert.md), [para-calc](docs/para-calc.md).
 
 ## House standard (RP-6)
 
