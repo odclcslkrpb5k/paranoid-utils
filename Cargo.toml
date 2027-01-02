@@ -12,6 +12,7 @@ publish = false
 # Every version is an exact `=` pin (TC-3), and a member only inherits them: tools/structure.
 [workspace.dependencies]
 para-confine = { path = "crates/confine" }
+para-color = { path = "crates/color" }
 para-json = { path = "crates/json" }
 # The family's decoders and encoders of pictures, all at one commit.
 paranoid-avif = { git = "https://github.com/odclcslkrpb5k/paranoid-codecs", rev = "c073c99c6dd489da2e98a67f825e9a1a9769ca8f" }

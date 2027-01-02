@@ -87,7 +87,7 @@ format=crates/convert/src/format.rs
 plant_two_commits() { sed -i '/^paranoid-avif = /s/rev = "c/rev = "d/' Cargo.toml; }
 plant_tga_as_icon() { sed -i 's/^    list > 6 \&\& /    list > 0 \&\& /' "$format"; }
 plant_told_format_ignored() { sed -i 's/settings.from.or_else(|| Format::of(&data)).or(by_name)/Format::of(\&data).or(settings.from).or(by_name)/' "$child"; }
-plant_inks_not_told() { sed -i 's/report.warn("colours_approximate", is_from_inks);/report.warn("colours_approximate", picture.is_from_inks);/' "$child"; }
+plant_inks_not_told() { sed -i 's/picture.inks == Inks::ByRule/picture.inks == Inks::None/' crates/convert/src/child.rs; }
 plant_avif_as_heic() { sed -i 's/if has(&\[b"avif", b"avis"\])/if has(\&[b"avix", b"avis"])/' "$format"; }
 plant_pages_not_told() { sed -i 's/count: tiff.map_or(1, Tiff::pages),/count: tiff.map_or(1, Tiff::pages).min(1),/' crates/convert/src/decode.rs; }
 plant_incomplete_not_told() { sed -i 's/picture.missing.is_damaged || picture.missing.is_limited/picture.missing.is_limited/' "$child"; }
@@ -124,3 +124,10 @@ plant_failed_sync_not_told() { sed -i 's/^    file.sync_all().map_err(wrong)?;$/
 plant_lost_permissions_not_told() { sed -i 's/^        \(file\..*old\.permissions.*\)\.map_err(wrong)?;$/        drop(\1);/' crates/convert/src/parent.rs; }
 plant_confined_in_part() { sed -i 's/^    limit("no image of a crash", RLIMIT_CORE, 0)?;$/    drop(limit("no image of a crash", RLIMIT_CORE, 0));/' crates/confine/src/lib.rs; }
 plant_failed_read_is_the_end() { sed -i 's/^            .map_err(|error| Fault::new(Code::InputUnreadable, error.to_string()))?;$/            .unwrap_or(0);/' crates/convert/src/child.rs; }
+plant_grid_forgets_a_direction() { sed -i 's/^            at = at.saturating_add(stride);/            at = at.saturating_add(stride \/ 2);/' crates/color/src/table.rs; }
+plant_black_not_lowered() { sed -i 's/^                    table.black = black;/                    table.black = black.map(|own| own * 0.5);/' crates/color/src/profile.rs; }
+plant_old_lab_taken_for_new() { sed -i 's/Meaning::OldLab => lab(65_535.0 \/ 65_280.0),/Meaning::OldLab => lab(65_535.0 \/ 65_535.0),/' crates/color/src/table.rs; }
+plant_profile_goes_nowhere() { sed -i 's/^    if is_told \&\& !is_wished {/    if is_told || !is_wished {/' crates/convert/src/colours.rs; }
+plant_srgb_made_again() { sed -i 's/^    if is_srgb {/    if is_srgb \&\& is_wished {/' crates/convert/src/colours.rs; }
+plant_clipping_not_told() { sed -i 's/report.warn("gamut_reduced", is_clipped);/report.warn("gamut_reduced", is_clipped \&\& is_wished);/' crates/convert/src/colours.rs; }
+plant_inks_by_rule_always() { sed -i 's/own.kind() == Kind::Inks)/own.kind() == Kind::Grey)/' crates/convert/src/colours.rs; }

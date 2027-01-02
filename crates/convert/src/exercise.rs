@@ -68,6 +68,7 @@ pub fn convert(data: &[u8]) {
         frame: Some(u32::from(choice >> 3 & 3)).filter(|frame| *frame > 0),
         background: (is(0) == Some(true) && !to.holds_alpha()).then_some([0, 127, 255]),
         chroma: (is(1) == Some(true) && to == Format::Jpeg).then_some(Chroma::Half),
+        srgb: is(6),
         strip: is(2),
         allow_damaged: is(3),
         strict: is(4),

@@ -70,6 +70,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "para-color"
+version = "0.1.0"
+
+[[package]]
 name = "para-confine"
 version = "0.1.0"
 
@@ -77,6 +81,7 @@ version = "0.1.0"
 name = "para-convert"
 version = "0.1.0"
 dependencies = [
+ "para-color",
  "para-confine",
  "para-json",
  "paranoid-avif",
@@ -377,6 +382,7 @@ name = "paranoid-utils-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "para-color",
  "para-convert",
  "para-json",
 ]

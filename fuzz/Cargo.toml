@@ -13,6 +13,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+para-color = { path = "../crates/color" }
 para-convert = { path = "../crates/convert" }
 para-json = { path = "../crates/json" }
 
@@ -33,6 +34,13 @@ bench = false
 [[bin]]
 name = "json"
 path = "fuzz_targets/json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "profile"
+path = "fuzz_targets/profile.rs"
 test = false
 doc = false
 bench = false

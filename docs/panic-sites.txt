@@ -3,6 +3,14 @@
 # para-json. handle_error and handle_alloc_error are memory running out: what one document can ask for is held
 # to some 100 MB by Limits, in the process that reads requests, which reads no media. The rest is the standard
 # library's own: a BTreeSet checking its own nodes, and a count of line ends, which Limits::bytes keeps small.
+#
+# para-color. Memory running out for lists of four curves at most, and for room that was asked for before, where it is an
+# error. It runs in the confined child.
+para-color: <para_color::profile::Bytes>::curves -> alloc::raw_vec::handle_error (through <core::iter::adapters::map::Map as core::iter::traits::iterator::Iterator>::collect)
+para-color: <para_color::profile::Profile>::read -> alloc::alloc::handle_alloc_error (through <alloc::boxed::Box>::new)
+para-color: <para_color::table::Grid>::new -> alloc::raw_vec::handle_error (through <alloc::vec::Vec>::push)
+para-color: para_color::profile::numbers -> alloc::raw_vec::handle_error (through <alloc::vec::Vec as core::iter::traits::collect::Extend>::extend)
+para-color: para_color::profile::table::{closure#1} -> alloc::raw_vec::handle_error (through <core::iter::adapters::map::Map as core::iter::traits::iterator::Iterator>::collect)
 para-json: <para_json::read::Reader>::array -> alloc::raw_vec::handle_error (through <alloc::vec::Vec>::push)
 para-json: <para_json::read::Reader>::object -> alloc::alloc::handle_alloc_error (through <alloc::collections::btree::set::BTreeSet>::insert)
 para-json: <para_json::read::Reader>::object -> alloc::raw_vec::handle_error (through <alloc::string::String as core::clone::Clone>::clone)

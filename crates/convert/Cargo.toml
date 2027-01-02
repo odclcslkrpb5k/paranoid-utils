@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+para-color.workspace = true
 para-confine.workspace = true
 para-json.workspace = true
 paranoid-avif.workspace = true

@@ -2,6 +2,7 @@
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
+    clippy::arithmetic_side_effects,
     reason = "helpers of tests, whose failure is the test's"
 )]
 
@@ -1046,4 +1047,154 @@ proptest! {
         }).collect();
         python_reads(&answers);
     }
+}
+
+/// A profile of the crate that reads them, whose tests have Little CMS's word for its colours.
+fn profile(name: &str) -> Vec<u8> {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../color/tests/fixtures");
+    fs::read(fixtures.join(name)).unwrap()
+}
+
+/// A PNG of pixels side by side, of so many channels each.
+fn png(samples: &[u8], channels: u8, facts: &paranoid_topng::Facts<'_>) -> Vec<u8> {
+    use paranoid_topng::{Effort, Picture, Samples, encode};
+    let width = u32::try_from(samples.len()).unwrap() / u32::from(channels);
+    let samples = Samples::Eight(samples);
+    encode(&Picture { width, height: 1, channels, samples }, facts, Effort::Fast).unwrap()
+}
+
+/// The last so many samples of a plain file, which ends with them.
+fn tail(file: &[u8], length: usize) -> &[u8] {
+    file.get(file.len() - length..).unwrap()
+}
+
+/// A pixel of each: Display P3's, which judged.txt and its neighbours have, and what they are in sRGB.
+const VIVID: ([u8; 6], [u8; 6]) = ([200, 100, 50, 255, 255, 255], [215, 93, 31, 255, 255, 255]);
+
+#[test]
+fn colours_are_converted_where_a_profile_cannot_go() {
+    use paranoid_topng::Facts;
+    let p3 = profile("DisplayP3-v4.icc");
+    let folder = Folder::new()
+        .with("a.png", &png(&VIVID.0, 3, &Facts { icc: Some(&p3), ..Facts::default() }))
+        .with("n.png", &png(&VIVID.0, 3, &Facts { cicp: Some([12, 13, 0, 1]), ..Facts::default() }))
+        .with("t.png", &png(&[200, 100, 50, 7], 4, &Facts { icc: Some(&p3), ..Facts::default() }));
+    let jobs = r#"{"defaults":{"strict":true},"jobs":[{"input":"a.png","output":"a.ppm"},{"input":"a.png","output":"kept.png"},
+        {"input":"a.png","output":"made.png","srgb":true},
+        {"input":"n.png","output":"n.ppm"},{"input":"n.png","output":"n.jpg"},{"input":"t.png","output":"t.pam"},
+        {"input":"a.png","output":"a.jpg"},{"input":"a.png","output":"b.jpg","srgb":true}]}"#;
+    let (answer, _) = ask(&folder, jobs);
+    assert_eq!(codes(&answer), ["ok"; 8], "{answer}");
+    let again = r#"{"input":"made.png","output":"made.ppm","strict":true}"#;
+    assert_eq!(codes(&ask(&folder, again).0), ["ok"]);
+    for name in ["a.ppm", "made.ppm", "n.ppm"] {
+        assert_eq!(tail(&folder.read(name), 6), VIVID.1, "{name}");
+    }
+    // Alpha is no colour.
+    assert_eq!(tail(&folder.read("t.pam"), 4), [215, 93, 31, 7]);
+    let probe = |name: &str| {
+        paranoid_png::probe(&folder.read(name), paranoid_png::Limits::default()).unwrap()
+    };
+    assert_eq!((probe("kept.png").icc.as_ref(), probe("kept.png").srgb), (Some(&p3), None));
+    assert_eq!((probe("made.png").icc, probe("made.png").srgb), (None, Some(0)));
+    let icc = |name: &str| {
+        paranoid_jpeg::probe(&folder.read(name), paranoid_jpeg::Limits::default()).unwrap().icc
+    };
+    assert_eq!((icc("a.jpg"), icc("b.jpg"), icc("n.jpg")), (Some(p3), None, None));
+}
+
+#[test]
+fn what_is_srgb_already_is_left_as_it_is() {
+    use paranoid_topng::Facts;
+    let srgb = profile("sRGB-v2-micro.icc");
+    // Every grey, and some colours.
+    let samples: Vec<u8> =
+        (0..=255_u8).flat_map(|own| [own, own.wrapping_mul(7), own ^ 0x55]).collect();
+    let folder = Folder::new()
+        .with("a.png", &png(&samples, 3, &Facts { icc: Some(&srgb), ..Facts::default() }));
+    let (answer, _) = ask(&folder, r#"{"input":"a.png","output":"a.ppm","strict":true}"#);
+    assert_eq!(codes(&answer), ["ok"], "{answer}");
+    assert_eq!(tail(&folder.read("a.ppm"), samples.len()), samples);
+}
+
+#[test]
+fn colours_that_cannot_be_read_or_reached_are_told_of() {
+    use paranoid_topng::Facts;
+    let p3 = profile("DisplayP3-v4.icc");
+    let mut odd = p3.clone();
+    odd[36..40].copy_from_slice(b"odd!");
+    // Light far brighter than white (PQ), which needs more than another profile.
+    let bright = Facts { cicp: Some([9, 16, 0, 1]), ..Facts::default() };
+    let folder = Folder::new()
+        .with("green.png", &png(&[0, 255, 0], 3, &Facts { icc: Some(&p3), ..Facts::default() }))
+        .with("odd.png", &png(&[0, 255, 0], 3, &Facts { icc: Some(&odd), ..Facts::default() }))
+        .with("bright.png", &png(&[0, 255, 0], 3, &bright))
+        .with("grey.png", &png(&[9, 200], 1, &Facts { gamma: Some(100_000), ..Facts::default() }));
+    let jobs = r#"{"jobs":[{"input":"green.png","output":"a.ppm"},{"input":"odd.png","output":"b.ppm"},
+        {"input":"odd.png","output":"c.png","srgb":true},{"input":"bright.png","output":"d.ppm"},
+        {"input":"odd.png","output":"e.png"},{"input":"grey.png","output":"f.ppm"}]}"#;
+    let (answer, _) = ask(&folder, jobs);
+    let wanted = [
+        "ok gamut_reduced",
+        "ok profile_dropped",
+        "ok profile_unread",
+        "ok profile_dropped",
+        "ok",
+        "ok",
+    ];
+    assert_eq!(codes(&answer), wanted, "{answer}");
+    assert_eq!(tail(&folder.read("b.ppm"), 3), [0, 255, 0]);
+    // Light as it is: 9 of 255 is a grey of 53.
+    assert_eq!(tail(&folder.read("f.ppm"), 6), [53, 53, 53, 229, 229, 229]);
+}
+
+/// A TIFF of two pixels in inks, half of each and none, with a profile if there is one.
+fn inks(icc: Option<&[u8]>) -> Vec<u8> {
+    const SAMPLES: [u8; 8] = [128, 128, 128, 0, 0, 0, 0, 0];
+    let icc = icc.unwrap_or_default();
+    let count = if icc.is_empty() { 10_u16 } else { 11 };
+    let after = 8 + 2 + u32::from(count) * 12 + 4;
+    let mut tiff = [&b"II*\0\x08\0\0\0"[..], &count.to_le_bytes()].concat();
+    let length = u32::try_from(icc.len()).unwrap();
+    for (tag, kind, many, value) in [
+        (256_u16, 3_u16, 1_u32, 2_u32),
+        (257, 3, 1, 1),
+        // Four numbers of 8 bits: where they are.
+        (258, 3, 4, after),
+        (259, 3, 1, 1),
+        (262, 3, 1, 5),
+        (273, 4, 1, after + 8),
+        (277, 3, 1, 4),
+        (278, 3, 1, 1),
+        (279, 4, 1, 8),
+        (284, 3, 1, 1),
+        (34_675, 7, length, after + 16),
+    ]
+    .into_iter()
+    .take(count.into())
+    {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(many.to_le_bytes());
+        tiff.extend(value.to_le_bytes());
+    }
+    [&tiff[..], &[0; 4], &[8, 0, 8, 0, 8, 0, 8, 0], &SAMPLES, icc].concat()
+}
+
+#[test]
+fn inks_are_seen_by_their_profile() {
+    let print = profile("CGATS001Compat-v2-micro.icc");
+    let folder = Folder::new().with("a.tif", &inks(Some(&print))).with("b.tif", &inks(None));
+    let jobs = r#"{"jobs":[{"input":"a.tif","output":"a.ppm"},{"input":"b.tif","output":"b.ppm"},
+        {"input":"a.tif","output":"a.png"}]}"#;
+    let (answer, _) = ask(&folder, jobs);
+    assert_eq!(codes(&answer), ["ok", "ok colours_approximate", "ok"], "{answer}");
+    // By Little CMS 2.19 it is (143, 128, 124); the rule of thumb makes a plain grey.
+    let file = folder.read("a.ppm");
+    for (own, wanted) in tail(&file, 6).iter().zip([143, 128, 124, 255, 255, 255]) {
+        assert!(own.abs_diff(wanted) <= 1, "{own} for {wanted}");
+    }
+    assert_eq!(tail(&folder.read("b.ppm"), 6), [127, 127, 127, 255, 255, 255]);
+    let png = paranoid_png::probe(&folder.read("a.png"), paranoid_png::Limits::default()).unwrap();
+    assert_eq!((png.icc, png.srgb), (None, Some(0)));
 }

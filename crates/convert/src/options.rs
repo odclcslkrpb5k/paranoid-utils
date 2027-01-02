@@ -15,6 +15,7 @@ pub(crate) enum Key {
     Chroma,
     Background,
     Frame,
+    Srgb,
     Strip,
     Force,
     AllowDamaged,
@@ -61,7 +62,7 @@ const fn choice(
 }
 
 /// Every option, in the order the help has them.
-pub(crate) static CHOICES: [Choice; 12] = [
+pub(crate) static CHOICES: [Choice; 13] = [
     choice(
         Key::To,
         "to",
@@ -104,6 +105,13 @@ pub(crate) static CHOICES: [Choice; 12] = [
         Kind::Count(4_294_967_295),
         "which picture of an animation or icon, from 1 (default: the one that programs for still pictures show, with a warning)",
     ),
+    choice(
+        Key::Srgb,
+        "srgb",
+        None,
+        Kind::Flag,
+        "make the colours sRGB's, for programs that know no profiles (default: only where the target holds no profile)",
+    ),
     choice(Key::Strip, "strip", None, Kind::Flag, "leave out EXIF and XMP: place, camera, editing"),
     choice(Key::Force, "force", Some('f'), Kind::Flag, "replace an output that exists"),
     choice(
@@ -143,6 +151,7 @@ pub(crate) struct Settings {
     pub(crate) chroma: Option<Chroma>,
     pub(crate) background: Option<[u8; 3]>,
     pub(crate) frame: Option<u32>,
+    pub(crate) srgb: Option<bool>,
     pub(crate) strip: Option<bool>,
     pub(crate) force: Option<bool>,
     pub(crate) allow_damaged: Option<bool>,
@@ -212,6 +221,7 @@ impl Settings {
             (Key::MaxPixels, Value::Number(_)) => {
                 self.max_pixels = Some(count(choice.kind, value).ok_or_else(wanted)?);
             }
+            (Key::Srgb, Value::Bool(flag)) => self.srgb = Some(*flag),
             (Key::Strip, Value::Bool(flag)) => self.strip = Some(*flag),
             (Key::Force, Value::Bool(flag)) => self.force = Some(*flag),
             (Key::AllowDamaged, Value::Bool(flag)) => self.allow_damaged = Some(*flag),
@@ -237,6 +247,7 @@ impl Settings {
                 self.background.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}").into())
             }
             Key::Frame => self.frame.map(Value::from),
+            Key::Srgb => self.srgb.map(Value::from),
             Key::Strip => self.strip.map(Value::from),
             Key::Force => self.force.map(Value::from),
             Key::AllowDamaged => self.allow_damaged.map(Value::from),

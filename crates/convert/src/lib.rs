@@ -6,6 +6,7 @@
 //! file it starts itself again, confined, and that one reads what is in the file ([`child`]).
 
 mod child;
+mod colours;
 mod decode;
 mod encode;
 pub mod exercise;

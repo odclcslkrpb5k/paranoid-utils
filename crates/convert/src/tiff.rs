@@ -81,6 +81,11 @@ impl<'a> Tiff<'a> {
         })
     }
 
+    /// The place of the directory that a tag of the directory at `place` names.
+    pub(crate) fn inside(self, place: usize, tag: u16) -> Option<usize> {
+        self.find(place, tag).and_then(|(_, at)| self.place(at))
+    }
+
     /// How many pages there are, without those that are smaller copies of another.
     pub(crate) fn pages(self) -> u32 {
         /// Where the count ends: a directory may name one before it as the next.

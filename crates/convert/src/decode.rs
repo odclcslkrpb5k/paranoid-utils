@@ -4,11 +4,12 @@ use std::borrow::Cow;
 
 use paranoid_pixels::{Channels, Raster, Size};
 
+use crate::colours::inks_seen;
 use crate::fault::{Code, Fault};
 use crate::format::{Format, is_inks};
 use crate::gzip;
 use crate::notes::{Notes, has_any, orientation};
-use crate::picture::{Missing, Picture, Pixels, Pixmap, room, whole, with_alpha, without_inks};
+use crate::picture::{Inks, Missing, Picture, Pixels, room, whole};
 use crate::talk::Asked;
 use crate::tiff::{EXIF, Tiff};
 
@@ -98,7 +99,7 @@ pub(crate) fn decode(
     limits: Limits,
     fonts: &Asked,
 ) -> Result<Picture, Fault> {
-    let picture = match format {
+    let mut picture = match format {
         Format::Png => png(data, frame, limits),
         Format::Gif => gif(data, frame, limits),
         Format::Webp => webp(data, frame, limits),
@@ -130,7 +131,18 @@ pub(crate) fn decode(
     if picture.pixels.size().pixels() > limits.pixels {
         return Err(Fault::new(Code::TooLarge, "the picture is larger than the limit allows"));
     }
+    if is_inks(picture.pixels.channels()) {
+        let icc = picture.notes.icc.as_deref();
+        (picture.pixels, picture.inks) = match picture.pixels {
+            Pixels::Eight(own) => seen(inks_seen(own, None, icc)?),
+            Pixels::Sixteen(own) => seen(inks_seen(own, None, icc)?),
+        };
+    }
     Ok(picture)
+}
+
+fn seen((own, inks): (impl Into<Pixels>, Inks)) -> (Pixels, Inks) {
+    (own.into(), inks)
 }
 
 fn no_such_frame(count: u32) -> Fault {
@@ -239,36 +251,26 @@ fn page_density(own: paranoid_tiff::Resolution) -> Option<(u32, u32)> {
     of(own.x).zip(of(own.y))
 }
 
-/// A picture in inks as RGB, with the alpha that came beside them; any other as it is. And whether it was
-/// in inks.
-fn inks_seen<P: Pixmap>(raster: P, alpha: Option<&[P::Sample]>) -> Result<(P, bool), Fault> {
-    if !is_inks(raster.channels()) {
-        return Ok((raster, false));
-    }
-    let raster = without_inks(raster)?;
-    Ok((if let Some(alpha) = alpha { with_alpha(&raster, alpha)? } else { raster }, true))
-}
-
 fn tiff(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
     let tiff = Tiff::new(data);
     let own = limits!(paranoid_tiff, limits);
     let info = paranoid_tiff::probe(data, own)?;
     let is_deep = limits.is_deep && info.bits > 8;
-    let (pixels, is_from_inks, is_complete): (Pixels, _, _) = if is_deep {
+    let (pixels, inks, is_complete): (Pixels, _, _) = if is_deep {
         let image = paranoid_tiff::decode_deep(data, own, &mut 0)?;
-        let (own, is_from_inks) = inks_seen(image.deep, image.alpha.as_deref())?;
-        (own.into(), is_from_inks, image.complete)
+        let (own, inks) = inks_seen(image.deep, image.alpha.as_deref(), info.icc.as_deref())?;
+        (own.into(), inks, image.complete)
     } else {
         let image = paranoid_tiff::decode(data, own)?;
-        let (own, is_from_inks) = inks_seen(image.raster, image.alpha.as_deref())?;
-        (own.into(), is_from_inks, image.complete)
+        let (own, inks) = inks_seen(image.raster, image.alpha.as_deref(), info.icc.as_deref())?;
+        (own.into(), inks, image.complete)
     };
     let exif = paranoid_tiff::exif(data, own)?;
     // A directory of EXIF that is there and damaged the decoder gives as none.
     let has_exif = tiff.is_some_and(|own| own.first().and_then(|at| own.find(at, EXIF)).is_some());
     Ok(Picture {
         tells_notes: exif.is_some() || !has_exif,
-        is_from_inks,
+        inks,
         orientation: info.orientation,
         missing: cut(is_complete),
         // Those of 32 are numbers with a point.
@@ -293,7 +295,12 @@ fn psd(data: &[u8], limits: Limits) -> Result<Picture, Fault> {
     Ok(Picture {
         missing: cut(image.complete),
         is_deeper: info.depth > 8,
-        is_from_inks: matches!(info.mode, Mode::Cmyk | Mode::Multichannel | Mode::Duotone),
+        // The decoder makes colours of them itself.
+        inks: if matches!(info.mode, Mode::Cmyk | Mode::Multichannel | Mode::Duotone) {
+            Inks::ByRule
+        } else {
+            Inks::None
+        },
         notes: Notes::of_profile(info.icc),
         // The numbers of these in Photoshop's list of things beside the picture: 1058 and 1060.
         tells_notes: !has_any(data, &[b"8BIM\x04\x22", b"8BIM\x04\x24"]),
@@ -505,7 +512,7 @@ macro_rules! film {
                 missing: missing!(image.missing),
                 count,
                 is_deeper: info.depth > 8 || info.bright,
-                is_from_inks: $is_from_inks(&info),
+                inks: if $is_from_inks(&info) { Inks::ByRule } else { Inks::None },
                 notes: Notes {
                     icc: $codec::profile(data, own)?.map(Into::into),
                     exif: kept(notes.exif),

@@ -20,8 +20,7 @@ They settle conflicts: a check that costs time stays, and a faster way that chan
 - **Writing** PNG, JPEG and GIF is there since `c4a219d`. PNM and PAM are written here.
 - **Most decoders return 8 bits a sample.** PNG and TIFF also give 16, which are kept in PNG, PNM and PAM. PNM of 16 bits is
   rounded. AVIF, HEIC, JPEG XL, EXR, HDR and DDS also offer `Light`, which holds more and is not used yet.
-- **Colour can be managed.** The family's PDF viewer, Mainsheet, has a reader of ICC profiles and a CMYK table with no
-  dependencies, which could be shared. Nothing in the family resamples to any size. See §6.
+- **Colour is managed** by a crate of our own, `crates/color` (§5).
 
 ## 2. Use
 
@@ -46,6 +45,7 @@ para-convert --schema                             # JSON Schemas of request and 
 | `--chroma` | `chroma` | colours of a JPEG: `full` (default) or `half` as fine, which is smaller and blurs coloured text |
 | `--background` | `background` | `#rrggbb` behind transparency where the target has none; default white |
 | `--frame` | `frame` | which frame of an animation or picture of an icon, from 1; by default the one that programs for still pictures show, with a warning if there are more |
+| `--srgb` | `srgb` | make the colours sRGB's, for programs that know no profiles; by default only where the target holds no profile |
 | `--strip` | `strip` | leave out EXIF and XMP (place, camera); the colour profile stays |
 | `--force` | `force` | replace an existing output |
 | `--allow-damaged` | `allow_damaged` | convert as much of a damaged file as can be read |
@@ -167,8 +167,10 @@ Files:
 | transparency (only if a pixel really is transparent) | put on `background`, warn | error |
 | more than 8 bits (but 16 go from PNG and TIFF into PNG, PNM and PAM), brighter than white | reduced, warn | error |
 | more colours than a GIF has | reduced, warn | error |
-| a colour profile, EXIF or XMP | dropped, warn | error |
-| CMYK | approximate RGB, warn | error |
+| a colour profile | colours made sRGB's; what sRGB does not reach becomes the nearest it has, warn | error |
+| a colour profile that cannot be read | dropped, warn | error |
+| EXIF or XMP | dropped, warn | error |
+| CMYK without a profile that can be read | approximate RGB, warn | error |
 | frames of an animation, other pictures of an icon, pages of a TIFF | the one that programs for still pictures show, warn; `--frame` says which is meant, and is silent | error |
 | EXIF or XMP that is there and cannot be read yet: PSD, XCF, raw, GIF | not in the output, warn | error |
 | a font that a drawing names and that is not installed, or not in the italic, bold or width asked for | another is used, warn | error |
@@ -188,14 +190,27 @@ Kept wherever the target can: profile, EXIF, XMP, density. EXIF orientation is a
 copied tag set to 1, so no viewer turns the picture twice. **EXIF is kept by default, place included**
 (owner, 2027-01-01); `--strip` removes it.
 
+**Colours.** PNG and JPEG carry a profile, so there the numbers stay as they are, and the profile goes along. Where it cannot go (GIF, PNM, PAM;
+PNG's own words for colours into a JPEG), and everywhere with `--srgb`, the colours are made sRGB's:
+
+- ICC profiles of versions 2 and 4, for grey, RGB and CMYK: those with curves and a matrix, and those with tables. Of a table that one is used
+  that says how things are to look, and its darkest black becomes the screen's, as in most programs.
+- PNG's `cICP`, and its gamma and primaries. The curve of television is shown as sRGB's, as paranoid-codecs has it. Primaries without a gamma
+  are believed, which browsers do not. Light brighter than white (PQ, HLG) is not read.
+- **Inks** become colours always, as no format written here has them: by their profile, or else by a rule of thumb, with a warning.
+- A picture that is sRGB by its profile, but for rounding, keeps every sample. Then EXIF's own word for colours is set to sRGB too.
+- Little CMS is the judge: some 50 profiles of displays, cameras and printing were compared by hand (2027-01-02), 40,000 pixels each,
+  and none was off by more than one level of 255. Its answers for nine are in the tests.
+- Mainsheet's colour code was not taken: it has no tables, so no print profiles, and 8 bits only.
+
+Not done: inks in PSD and JPEG XL, whose decoders make colours of them by themselves; a `--background` that stays in the colours of a profile
+that goes along; 16-bit samples that go into an 8-bit format are cut to 8 before the colours are made.
+
 ## 6. Left out, on purpose
 
 - **Resizing.** Likely the next thing wanted, but it needs a resampler written from scratch, and its own
   decisions (gamma, filters). After the first release.
   Until then an SVG is drawn at the size it names itself.
-- **Converting between colour profiles, in the first release.** A profile is carried, or dropped with a warning, and a
-  Display P3 photo made into a GIF looks a little dull. That falls short of goal 2, so it comes right after, with
-  Mainsheet's colour code if its owner session agrees to share it. CMYK then gets that code's better table too.
 - **Options for sound and film.** Those need encoders *and* writers of MP4 or Matroska, and none is begun. The
   format table is by family (picture, sound, film), so adding one does not change the JSON; nothing else is built
   ahead.
@@ -205,6 +220,7 @@ copied tag set to 1, so no viewer turns the picture twice. **EXIF is kept by def
 
 ```
 crates/json      JSON reader and writer. Bytes in, values out; depth, size and count limited before spending
+crates/color     colour profiles, and their colours in sRGB
 crates/confine   what the child gives up before it reads: limits and the system-call filter
 crates/convert   para-convert: options, requests, formats, losses, the two processes
 ```
@@ -218,7 +234,7 @@ crates/convert   para-convert: options, requests, formats, losses, the two proce
 - HEIC is always built in: releases are to have it, and a build without it would be one more to check. HEVC is under
   patents, which is for whoever distributes to weigh.
 - Gate: the standard's `starters/rust`, in Docker, with plants, panic sites and test floors, run by GitHub on
-  `main`, on sessions' branches, and every day. Fuzzed with every push, and longer every day: JSON, requests and arguments, font files, what the
+  `main`, on sessions' branches, and every day. Fuzzed with every push, and longer every day: JSON, requests and arguments, font files, colour profiles, what the
   two processes say to each other, and the whole conversion, whose output has to be read again at the same size.
 - The promises above are tested as properties, from outside, on the built program: any bytes at all on standard
   input give one valid JSON object, judged by a JSON parser that is not ours (Python's, in the test image); and
@@ -246,7 +262,7 @@ replaced; written beside, then renamed. Two differences:
 2. **Everything but encoding.** Done but for what is listed below. PNM and PAM are written, a few words and the samples as
    they are, so that the whole way can be used and tested.
 3. **Encoding and first release.** Done: PNG, JPEG, GIF; installer; GitHub releases each commit on `main` that passed every check.
-4. **Accuracy.** Samples of 16 bits are kept from PNG and TIFF. To do: colour profiles, and the finer samples of AVIF, HEIC and JPEG XL.
+4. **Accuracy.** Samples of 16 bits are kept from PNG and TIFF. Colours are made sRGB's by their profiles. To do: the finer samples of AVIF, HEIC and JPEG XL.
 5. **Animations**, then resizing.
 
 Still missing from step 2:

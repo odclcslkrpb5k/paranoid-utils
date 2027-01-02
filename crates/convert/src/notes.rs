@@ -3,7 +3,7 @@
 use paranoid_pixels::Channels;
 
 use crate::format::Format;
-use crate::tiff::{ORIENTATION, SHORT, Tiff};
+use crate::tiff::{EXIF, ORIENTATION, SHORT, Tiff};
 
 /// As the file had it, but for what the decoder took off it. Profiles are not looked into beyond their kind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,6 +20,9 @@ pub(crate) struct Notes {
     pub(crate) chromaticities: Option<[u32; 8]>,
     pub(crate) cicp: Option<[u8; 4]>,
 }
+
+/// The longest profile of a JPEG, in bytes: 255 segments.
+const LONGEST_PROFILE: usize = 255 * 65_519;
 
 /// The kind of colour a profile is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,12 +64,28 @@ impl Notes {
                 || self.chromaticities.is_some_and(|own| own != PRIMARIES))
     }
 
+    /// Whether a file of format `to` can say of its colours what this does.
+    pub(crate) fn is_told_in(&self, to: Format) -> bool {
+        let is_profile = self.cicp.is_none()
+            && self.icc.as_ref().is_some_and(|own| own.len() <= LONGEST_PROFILE);
+        to == Format::Png || (to == Format::Jpeg && is_profile)
+    }
+
+    /// Says that the colours are sRGB's, as they are now.
+    pub(crate) fn set_srgb(&mut self) {
+        /// A PNG's number for colours that are to look right rather than to measure right.
+        const BY_LOOK: u8 = 0;
+        (self.icc, self.cicp, self.gamma, self.chromaticities) = (None, None, None, None);
+        self.srgb = Some(BY_LOOK);
+        if let Some(exif) = &mut self.exif {
+            set_srgb_in_exif(exif);
+        }
+    }
+
     /// Takes away what cannot go with pixels of these `channels` into a file of format `to`.
     pub(crate) fn fitted(self, to: Format, channels: Channels, is_stripped: bool) -> Self {
         /// The longest EXIF and XMP in one segment of a JPEG, 65,535 bytes with its length and a name.
         const LONGEST: (usize, usize) = (65_535 - 2 - 6, 65_535 - 2 - 29);
-        /// The longest profile of a JPEG: 255 segments.
-        const LONGEST_PROFILE: usize = 255 * 65_519;
         let is_png = to == Format::Png;
         if !is_png && to != Format::Jpeg {
             return Self::default();
@@ -120,6 +139,29 @@ impl Notes {
             set_upright_in_xmp(xmp);
         }
     }
+}
+
+/// EXIF has a word of its own for colours: sRGB or none of those it knows, and a sign for Adobe's that cameras put beside it.
+fn set_srgb_in_exif(exif: &mut [u8]) {
+    /// The tag of the colours, and the number that is sRGB.
+    const COLOURS: (u16, u16) = (0xA001, 1);
+    /// The tag of the place where that sign is, its own tag, and what it is for sRGB.
+    const SIGN: (u16, u16, [u8; 4]) = (0xA005, 1, *b"R98\0");
+    let Some(tiff) = Tiff::new(exif) else { return };
+    let Some(inner) = tiff.first().and_then(|first| tiff.inside(first, EXIF)) else { return };
+    let (tag, number) = COLOURS;
+    let number = if tiff.is_little { number.to_le_bytes() } else { number.to_be_bytes() };
+    let colours = tiff.find(inner, tag).filter(|(kind, _)| *kind == SHORT).map(|(_, at)| at);
+    let (place, tag, sign) = SIGN;
+    let of_sign = tiff.inside(inner, place).and_then(|own| tiff.find(own, tag)).map(|(_, at)| at);
+    let mut put = |at: Option<usize>, own: &[u8]| {
+        let end = at.and_then(|at| at.checked_add(own.len()));
+        if let Some(to) = at.zip(end).and_then(|(at, end)| exif.get_mut(at..end)) {
+            to.copy_from_slice(own);
+        }
+    };
+    put(colours, &number);
+    put(of_sign, &sign);
 }
 
 /// Where XMP says how to turn the picture, as an attribute or an element, 1 is put for the digit.
@@ -290,5 +332,30 @@ mod tests {
         ] {
             assert_eq!(notes.is_other_than_srgb(), is_other, "{notes:?}");
         }
+    }
+
+    /// A camera's word for Adobe's colours would hold against those that were made.
+    #[test]
+    fn exif_says_srgb_where_the_colours_are() {
+        // A directory with the place of another, which has the colours and the place of a third, which has the sign.
+        let exif = |colours: u8, sign: &[u8; 4]| {
+            [
+                &b"II*\0\x08\0\0\0"[..],
+                b"\x01\0\x69\x87\x04\0\x01\0\0\0\x1a\0\0\0\0\0\0\0",
+                &[2, 0, 1, 0xa0, 3, 0, 1, 0, 0, 0, colours, 0, 0, 0],
+                b"\x05\xa0\x04\0\x01\0\0\0\x38\0\0\0\0\0\0\0",
+                b"\x01\0\x01\0\x02\0\x04\0\0\0",
+                sign,
+                b"\0\0\0\0",
+            ]
+            .concat()
+        };
+        let mut notes = Notes { exif: Some(exif(2, b"R03\0")), ..Notes::of_profile(Some(vec![1])) };
+        notes.set_srgb();
+        assert_eq!((notes.exif, notes.icc), (Some(exif(1, b"R98\0")), None));
+        let mut short =
+            Notes { exif: Some(b"II*\0\x08\0\0\0\x01\0\x69".to_vec()), ..Notes::default() };
+        short.set_srgb();
+        assert_eq!(short.srgb, Some(0));
     }
 }

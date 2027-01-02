@@ -165,6 +165,19 @@ pub(crate) struct Missing {
     pub(crate) is_left_out: bool,
 }
 
+/// How colours were made from inks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Inks {
+    /// There were none.
+    None,
+    ByProfile {
+        /// Some were colours that sRGB does not reach.
+        is_clipped: bool,
+    },
+    /// By a rule of thumb.
+    ByRule,
+}
+
 /// What was read, and all that is known of it.
 #[expect(clippy::struct_excessive_bools, reason = "facts that have nothing to do with each other")]
 #[derive(Debug)]
@@ -179,8 +192,7 @@ pub(crate) struct Picture {
     pub(crate) count: u32,
     /// Something finer was there than the samples are.
     pub(crate) is_deeper: bool,
-    /// Its colours were made from inks by a rule of thumb.
-    pub(crate) is_from_inks: bool,
+    pub(crate) inks: Inks,
     /// Its text is in another font than it names.
     pub(crate) is_font_other: bool,
     pub(crate) notes: Notes,
@@ -197,7 +209,7 @@ impl Picture {
             missing: Missing::default(),
             count: 1,
             is_deeper: false,
-            is_from_inks: false,
+            inks: Inks::None,
             is_font_other: false,
             notes: Notes::default(),
             tells_notes: true,
@@ -205,7 +217,7 @@ impl Picture {
     }
 }
 
-fn no_memory() -> Fault {
+pub(crate) fn no_memory() -> Fault {
     Fault::new(Code::OutOfMemory, "there is not enough memory for the picture")
 }
 
@@ -217,7 +229,7 @@ pub(crate) fn room<S>(length: usize) -> Result<Vec<S>, Fault> {
 }
 
 /// `raster` with each pixel made into another kind by `make`, which appends its samples.
-fn each<P: Pixmap>(
+pub(crate) fn each<P: Pixmap>(
     raster: &P,
     channels: Channels,
     mut make: impl FnMut(&[P::Sample], &mut Vec<P::Sample>),

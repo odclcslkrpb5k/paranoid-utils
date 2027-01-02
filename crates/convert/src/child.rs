@@ -9,15 +9,16 @@ use std::process::ExitCode;
 use para_confine::confine;
 use para_json::{Object, Value};
 
+use crate::colours::settled;
 use crate::decode::decode;
 use crate::encode::encode;
 use crate::fault::{Code, Fault};
-use crate::format::{Format, is_inks};
+use crate::format::Format;
 use crate::notes::{Notes, Profile};
 use crate::options::{CHOICES, Settings};
 use crate::picture::{
-    Picture, Pixels, Pixmap, coloured, flattened, is_colourful, is_half_transparent,
-    is_transparent, upright, without_inks,
+    Inks, Picture, Pixels, Pixmap, coloured, flattened, is_colourful, is_half_transparent,
+    is_transparent, upright,
 };
 use crate::talk::Asked;
 
@@ -40,11 +41,16 @@ pub(crate) struct Report {
 }
 
 /// The codes of warnings. Each is a loss, or a thing the decoder could not do.
-pub(crate) const WARNINGS: [(&str, &str); 13] = [
+pub(crate) const WARNINGS: [(&str, &str); 15] = [
     ("alpha_flattened", "transparency was put on a colour"),
     ("alpha_reduced", "what was partly transparent is now opaque or clear"),
     ("colours_reduced", "there were more than 256 colours, and the nearest ones were mixed"),
     ("depth_reduced", "samples finer than 8 bits, or brighter than white, were reduced"),
+    ("gamut_reduced", "colours more vivid than sRGB has were made the nearest that it has"),
+    (
+        "profile_unread",
+        "what the file says of its colours cannot be read, so they are as they were",
+    ),
     ("colours_approximate", "inks were made into colours by a rule of thumb"),
     (
         "profile_dropped",
@@ -69,7 +75,7 @@ pub(crate) const WARNINGS: [(&str, &str); 13] = [
 ];
 
 impl Report {
-    fn warn(&mut self, code: &str, is_so: bool) {
+    pub(crate) fn warn(&mut self, code: &str, is_so: bool) {
         if let Some((code, message)) = WARNINGS.iter().find(|(own, _)| is_so && *own == code) {
             self.warnings.push(((*code).to_owned(), (*message).to_owned()));
         }
@@ -246,19 +252,19 @@ pub(crate) fn converted(
     let picture = decode(&data, format, settings.frame, settings.limits(), fonts)?;
     drop(data);
     check(settings, &picture)?;
-    let is_from_inks = picture.is_from_inks || is_inks(picture.pixels.channels());
     report.warn("frames_dropped", picture.count > 1 && settings.frame.is_none());
     report.warn("incomplete", picture.missing.is_damaged || picture.missing.is_limited);
     report.warn("font_substituted", picture.is_font_other);
     report.warn("left_out", picture.missing.is_left_out);
     report.warn("depth_reduced", picture.is_deeper);
-    report.warn("colours_approximate", is_from_inks);
+    report.warn("colours_approximate", picture.inks == Inks::ByRule);
+    report.warn("gamut_reduced", picture.inks == Inks::ByProfile { is_clipped: true });
     let is_any_exif = picture.notes.exif.is_some();
     let mut notes = picture.notes.without_name();
     let is_exif_odd = is_any_exif && notes.exif.is_none();
-    if is_from_inks {
-        // It was of the inks, and these are gone.
-        notes.icc = None;
+    if picture.inks != Inks::None {
+        // What was said was of the inks, and these are gone.
+        notes.set_srgb();
     }
     if picture.orientation != 1 || picture.is_turned {
         notes.set_upright();
@@ -267,14 +273,10 @@ pub(crate) fn converted(
         // Its sides change places.
         notes.density = notes.density.map(|(across, down)| (down, across));
     }
-    let is_of_rgb = notes.profile() == Some(Profile::Rgb);
+    let turn = picture.orientation;
     let pixels: Pixels = match picture.pixels {
-        Pixels::Eight(own) => {
-            prepared(own, settings, to, picture.orientation, is_of_rgb, report)?.into()
-        }
-        Pixels::Sixteen(own) => {
-            prepared(own, settings, to, picture.orientation, is_of_rgb, report)?.into()
-        }
+        Pixels::Eight(own) => prepared(own, settings, to, turn, &mut notes, report)?.into(),
+        Pixels::Sixteen(own) => prepared(own, settings, to, turn, &mut notes, report)?.into(),
     };
     let is_stripped = settings.strip == Some(true);
     let (has_icc, has_exif, has_xmp) =
@@ -300,18 +302,24 @@ fn prepared<P: Pixmap>(
     settings: &Settings,
     to: Format,
     orientation: u8,
-    is_of_rgb: bool,
+    notes: &mut Notes,
     report: &mut Report,
 ) -> Result<P, Fault> {
     report.warn("alpha_flattened", !to.holds_alpha() && is_transparent(&raster));
     report.warn("alpha_reduced", to == Format::Gif && is_half_transparent(&raster));
-    let mut raster = upright(without_inks(raster)?, orientation)?;
+    // First of all, as what is put behind it is a colour of sRGB.
+    let raster = settled(raster, notes, settings, to, report)?;
+    let mut raster = upright(raster, orientation)?;
     if !to.holds_alpha() {
         raster = flattened(raster, settings.background.unwrap_or(WHITE))?;
     }
     report.warn("colours_reduced", to == Format::Gif && is_colourful(&raster));
     let holds_profile = matches!(to, Format::Png | Format::Jpeg);
-    if holds_profile && is_of_rgb { coloured(raster) } else { Ok(raster) }
+    if holds_profile && notes.profile() == Some(Profile::Rgb) {
+        coloured(raster)
+    } else {
+        Ok(raster)
+    }
 }
 
 /// All of standard input, up to what memory there is for it.
